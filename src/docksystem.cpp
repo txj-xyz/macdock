@@ -12,6 +12,9 @@
 #include <KIO/Global>
 #include <KIO/OpenFileManagerWindowJob>
 #include <KIO/OpenUrlJob>
+#include <KPageWidget>
+#include <KPageWidgetModel>
+#include <KPropertiesDialog>
 #include <KTerminalLauncherJob>
 #include <KGlobalAccel>
 #include <QAction>
@@ -26,6 +29,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QLineEdit>
 #include <QGuiApplication>
 #include <QStandardPaths>
 
@@ -332,6 +336,78 @@ void DockSystem::setAppLaunchesAtLogin(const QUrl &launcherUrl, bool enabled)
     } else {
         QFile::remove(target);
     }
+}
+
+namespace
+{
+QString desktopFilePath(const KService::Ptr &service)
+{
+    if (!service) {
+        return {};
+    }
+    const QString path = service->entryPath();
+    if (path.isEmpty() || QDir::isAbsolutePath(path)) {
+        return path;
+    }
+    return QStandardPaths::locate(QStandardPaths::ApplicationsLocation, path);
+}
+}
+
+bool DockSystem::canEditApplication(const QUrl &launcherUrl) const
+{
+    const QString path = desktopFilePath(serviceForUrl(launcherUrl));
+    return !path.isEmpty() && QFile::exists(path);
+}
+
+void DockSystem::editApplication(const QUrl &launcherUrl)
+{
+    const QString path = desktopFilePath(serviceForUrl(launcherUrl));
+    if (path.isEmpty() || !QFile::exists(path)) {
+        return;
+    }
+
+    QPointer<KPropertiesDialog> dialog = m_editDialogs.value(path);
+    if (!dialog) {
+        // KPropertiesDialog saves edits to a read-only entry (e.g. in /usr/share)
+        // as a per-user copy, which then takes precedence over the system one.
+        dialog = new KPropertiesDialog(QUrl::fromLocalFile(path));
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        m_editDialogs.insert(path, dialog);
+        connect(dialog, &QObject::destroyed, this, [this, path] {
+            m_editDialogs.remove(path);
+        });
+
+        // Open on the Application page (the one with the command line). Look it up
+        // by its widgets rather than its translated title.
+        if (auto *pages = dialog->findChild<KPageWidget *>()) {
+            if (auto *model = qobject_cast<KPageWidgetModel *>(pages->model())) {
+                for (int i = 0; i < model->rowCount(); ++i) {
+                    KPageWidgetItem *item = model->item(model->index(i, 0));
+                    if (item && item->widget() && item->widget()->findChild<QLineEdit *>(QStringLiteral("programEdit"))) {
+                        dialog->setCurrentPage(item);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // The dock never takes focus, so hand the dialog an activation token or KWin
+    // may open it behind the active window.
+    withActivationToken(QString(), [dialog](const QByteArray &token) {
+        if (!dialog) {
+            return;
+        }
+        if (!token.isEmpty()) {
+            KWindowSystem::setCurrentXdgActivationToken(QString::fromUtf8(token));
+        }
+        dialog->show();
+        dialog->raise();
+        dialog->activateWindow();
+        if (dialog->windowHandle()) {
+            KWindowSystem::activateWindow(dialog->windowHandle());
+        }
+    });
 }
 
 QString DockSystem::launcherKey(const QUrl &launcherUrl) const

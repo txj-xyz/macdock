@@ -11,6 +11,7 @@ find_package(KF6Config REQUIRED)
 find_package(KF6CoreAddons REQUIRED)
 find_package(KF6DBusAddons REQUIRED)
 find_package(KF6KIO REQUIRED)
+find_package(KF6WidgetsAddons REQUIRED)
 find_package(KF6Service REQUIRED)
 find_package(KF6WindowSystem REQUIRED)
 find_package(KF6GlobalAccel REQUIRED)
@@ -68,6 +69,8 @@ target_link_libraries(macdock PRIVATE
     KF6::DBusAddons
     KF6::KIOCore
     KF6::KIOGui
+    KF6::KIOWidgets
+    KF6::WidgetsAddons
     KF6::Service
     KF6::WindowSystem
     KF6::GlobalAccel

@@ -895,6 +895,10 @@ Window {
               action: () => DockSystem.setAppLaunchesAtLogin(url, !DockSystem.appLaunchesAtLogin(url)) },
         ];
         options.push({ text: "Hide from Dock", action: () => DockSettings.setAppHidden(task.appKey, true) });
+        if (hasUrl && DockSystem.canEditApplication(url)) {
+            options.push({ separator: true });
+            options.push({ text: "Edit Application…", icon: "document-edit", action: () => DockSystem.editApplication(url) });
+        }
         if (task.hasWindows && (task.model.AppPid ?? 0) > 0) {
             const pid = task.model.AppPid;
             options.push({ separator: true });

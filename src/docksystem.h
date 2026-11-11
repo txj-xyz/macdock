@@ -1,6 +1,7 @@
 #pragma once
 
 #include <KService>
+#include <QHash>
 #include <QObject>
 #include <QPointer>
 #include <QQmlEngine>
@@ -14,6 +15,8 @@ class KDirWatch;
  * highlighting and "Show All Windows", autostart entries, desktop-file
  * actions, launching URLs with proper Wayland activation, and the Trash.
  */
+class KPropertiesDialog;
+
 class DockSystem : public QObject
 {
     Q_OBJECT
@@ -81,6 +84,11 @@ public:
     Q_INVOKABLE void runAppAction(const QUrl &launcherUrl, const QString &actionName);
     Q_INVOKABLE bool appLaunchesAtLogin(const QUrl &launcherUrl) const;
     Q_INVOKABLE void setAppLaunchesAtLogin(const QUrl &launcherUrl, bool enabled);
+    /// Opens KDE's properties dialog for the app's desktop entry on its Application
+    /// page (command, arguments, environment...). Edits to a system entry are
+    /// saved as a per-user copy in ~/.local/share/applications.
+    Q_INVOKABLE void editApplication(const QUrl &launcherUrl);
+    Q_INVOKABLE bool canEditApplication(const QUrl &launcherUrl) const;
     Q_INVOKABLE QString launcherKey(const QUrl &launcherUrl) const;
     Q_INVOKABLE QString appKey(const QString &appId) const;
     /// Returns an "applications:" launcher URL if @p url points at an application, else an empty URL.
@@ -133,6 +141,7 @@ private:
     static QString autostartDir();
 
     QPointer<QQuickWindow> m_window;
+    QHash<QString, QPointer<KPropertiesDialog>> m_editDialogs; // by desktop file path
     bool m_genieEnabled = false;
     bool m_blurLoaded = false;
     bool m_trashEmpty = true;
