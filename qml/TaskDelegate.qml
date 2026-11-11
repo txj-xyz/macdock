@@ -38,7 +38,17 @@ Item {
     readonly property real centerX: x + width / 2
     readonly property real iconTop: iconItem.y + iconItem.iconTop
 
-    x: slot ? slot.x : 0
+    // Without a slot (being dragged, briefly hidden, not laid out yet) hold the
+    // last position: falling back to 0 made icons slide in from the screen's edge.
+    property real heldX: 0
+    x: slot ? slot.x : heldX
+    onSlotChanged: {
+        if (!slot)
+            return;
+        heldX = slot.x;
+        if (!settled)
+            Qt.callLater(() => { task.settled = true; });
+    }
     width: slot ? slot.w : 0
     height: dockView.height
     visible: slot !== null && width > 0.5
@@ -127,7 +137,7 @@ Item {
         onTriggered: if (task.attentionBouncesLeft === 0) task.attentionBouncesLeft = 1
     }
 
-    // See the x Behavior on the delegate in Main.qml.
+    // See the x Behavior on the delegate in Main.qml: only animate once placed.
     property bool settled: false
 
     Component.onCompleted: {
@@ -136,7 +146,10 @@ Item {
         else if (hasWindows)
             dockView.clearLaunching(appKey);
         geometryTimer.restart();
-        Qt.callLater(() => { task.settled = true; });
+        if (slot) {
+            heldX = slot.x;
+            Qt.callLater(() => { task.settled = true; });
+        }
     }
     onIsStartupChanged: if (isStartup) dockView.markLaunching(appKey)
     onHasWindowsChanged: {
@@ -342,7 +355,7 @@ Item {
 
     function startDrag() {
         dockView.beginTaskDrag(task);
-        dragCarrier.Drag.active = true; // blocks in a nested loop until dropped
+        dragCarrier.Drag.active = true; // the system drag starts asynchronously
     }
 
     // ------------------------------------------------------------------ input

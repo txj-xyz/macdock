@@ -187,8 +187,12 @@ Window {
     property real hoverY: -1
     property bool inZone: false
     property int gapIndex: -1          // insertion point among (non-dragged) tasks
-    property int dragTaskIndex: -1     // task being dragged by the user
+    property var dragTaskItem: null    // delegate being dragged by the user
     property string dragTaskKey: ""
+    // Follows the delegate if its row shifts while dragging (e.g. a window opens).
+    readonly property int dragTaskIndex: dragTaskKey !== "" && dragTaskItem ? dragTaskItem.index : -1
+    // Snapshot taken when the drag starts: the delegate may be gone by the time it ends.
+    property var dragSource: null
     property bool dragLeftDock: false
     property bool dragHandledInside: false
     property bool externalDrag: false
@@ -700,33 +704,15 @@ Window {
         return screenGeometry.height - (height - anchorY) - 16;
     }
 
-    // TasksModel.move() reorders rows but not its launcher list; derive the pinned
-    // order from the rows so reordering persists (Plasma's applet does the same).
-    function syncLauncherOrder() {
-        const list = tasksModel.launcherList.slice();
-        if (list.length < 2)
-            return;
-        const rowOf = {};
-        for (let i = 0; i < taskRepeater.count; ++i) {
-            const t = taskRepeater.itemAt(i);
-            if (t && t.pinned && rowOf[t.appKey] === undefined)
-                rowOf[t.appKey] = i;
-        }
-        const keyed = list.map((url, i) => {
-            const row = rowOf[DockSystem.launcherKey(url)];
-            return { url: url, order: row !== undefined ? row : 100000 + i };
-        });
-        keyed.sort((a, b) => a.order - b.order);
-        const sorted = keyed.map(k => k.url);
-        if (JSON.stringify(sorted) !== JSON.stringify(list))
-            tasksModel.launcherList = sorted;
-    }
-
+    // TasksModel.move() reorders rows but not its launcher list.
     function moveTask(from, to) {
         if (from < 0 || to < 0 || from === to)
             return;
+        // syncLaunchers() updates launcherList from the new row order without
+        // re-sorting the rows; assigning launcherList directly makes TasksModel
+        // rebuild its manual order and scrambles the icons.
         if (tasksModel.move(from, to))
-            syncLauncherOrder();
+            tasksModel.syncLaunchers();
     }
 
     function addLauncherAt(url, pos) {
@@ -1090,23 +1076,65 @@ Window {
         dismissPreview();
         dragHandledInside = false;
         dragLeftDock = false;
+        dragSource = { key: task.appKey, pinned: task.pinned, launcherUrl: task.launcherUrl,
+                       restX: task.slot ? task.slot.restX : -1 };
+        dragTaskItem = task;
         dragTaskKey = task.appKey;
-        dragTaskIndex = task.index;
         gapIndex = insertionIndexFor(hoverX);
     }
 
-    function finishTaskDrag(task, dropAction) {
-        const leftDock = dragLeftDock && !dragHandledInside;
-        const restX = task && task.slot ? task.slot.restX : -1;
+    // Leaves drag mode. Called on drop *and* from Drag.onDragFinished, because the
+    // latter is not reliable: it lives on the dragged delegate, which the reorder
+    // can recreate, and then it never fires, leaving the dock stuck mid-drag.
+    function endTaskDrag() {
         dragTaskKey = "";
-        dragTaskIndex = -1;
+        dragTaskItem = null;
         gapIndex = -1;
         dropTarget = { kind: "", index: -1 };
-        if (leftDock && task && task.pinned) {
-            poofAt(restX >= 0 ? restX + s / 2 : hoverX, barTop + barH / 2);
-            tasksModel.requestRemoveLauncher(task.launcherUrl);
-        }
         dragLeftDock = false;
+    }
+
+    function finishTaskDrag(task, dropAction) {
+        if (dragHandledInside)
+            return; // dropped on the dock: dragDropped() finishes up
+        const src = dragSource;
+        const leftDock = dragTaskKey !== "" && dragLeftDock && !dragHandledInside;
+        endTaskDrag();
+        dragSource = null;
+        dragHandledInside = false;
+        if (leftDock && src && src.pinned) {
+            poofAt(src.restX >= 0 ? src.restX + s / 2 : hoverX, barTop + barH / 2);
+            tasksModel.requestRemoveLauncher(src.launcherUrl);
+        }
+    }
+
+    function completeInternalDrop(target, insertAt) {
+        const src = dragSource;
+        const item = dragTaskItem;
+        if (dragTaskKey === "" || !src) { // already cleaned up
+            dragHandledInside = false;
+            return;
+        }
+        let from = dragTaskIndex;
+        if (from < 0 || !taskAt(from) || taskAt(from).appKey !== src.key)
+            from = findTaskRowByKey(src.key);
+        if (target.kind === "trash") {
+            const trashX = layout.trash ? layout.trash.x + s / 2 : hoverX;
+            endTaskDrag();
+            if (src.pinned) {
+                poofAt(trashX, barTop + barH / 2);
+                tasksModel.requestRemoveLauncher(src.launcherUrl);
+            }
+        } else {
+            // Land the icon exactly in the gap it was dropped into.
+            if (item && layout.gap)
+                item.heldX = layout.gap.x;
+            const to = from >= 0 && insertAt >= 0 ? modelPositionForGap(insertAt, from) : -1;
+            if (to >= 0)
+                moveTask(from, to);
+            endTaskDrag();
+        }
+        dragSource = null;
         dragHandledInside = false;
     }
 
@@ -1175,24 +1203,17 @@ Window {
         const target = dropTarget;
         const insertAt = gapIndex;
         externalDrag = false;
-        gapIndex = -1;
-        dropTarget = { kind: "", index: -1 };
 
         if (info.internal) {
             dragHandledInside = true;
-            const from = dragTaskIndex;
-            if (target.kind === "trash") {
-                const task = taskAt(from);
-                if (task && task.pinned) {
-                    poofAt(layout.trash ? layout.trash.x + s / 2 : hoverX, barTop + barH / 2);
-                    tasksModel.requestRemoveLauncher(task.launcherUrl);
-                }
-            } else if (from >= 0 && insertAt >= 0) {
-                dock.moveTask(from, dock.modelPositionForGap(insertAt, from));
-            }
             drop.accept(Qt.MoveAction);
+            // Touch the model only once the drag has fully unwound. Until then the
+            // gap stays open and the dragged icon hidden, so nothing moves twice.
+            Qt.callLater(() => dock.completeInternalDrop(target, insertAt));
             return;
         }
+        gapIndex = -1;
+        dropTarget = { kind: "", index: -1 };
         if (info.apps.length > 0 && insertAt >= 0) {
             const base = dock.modelPositionForGap(insertAt, -1);
             info.apps.forEach((url, i) => dock.addLauncherAt(url, base + i));
@@ -1368,9 +1389,9 @@ Window {
                 delegate: TaskDelegate {
                     dockView: dock
                     taskSource: tasksModel
-                    // A new delegate is first placed using the layout from before its row
-                    // existed; don't slide it in from that stale slot.
-                    Behavior on x { enabled: dock.animateLayout && settled; NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+                    // Don't slide a new delegate in before it has been placed once, and
+                    // don't animate the dragged icon: on drop it lands right in the gap.
+                    Behavior on x { enabled: dock.animateLayout && settled && !isDragSource; NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
                 }
             }
 
@@ -1536,6 +1557,49 @@ Window {
                         trayModel.requestMenu(it.key, 0, 0);
                     }
                 } else if (step >= 2) {
+                    Qt.quit();
+                }
+                return;
+            }
+            if (DockSystem.env("MACDOCK_SELFTEST_REORDER") !== "") {
+                // simulate drag-reordering exactly like the DropArea path does
+                const dump = why => {
+                    const r = [];
+                    for (let i = 0; i < taskRepeater.count; ++i) {
+                        const it = taskRepeater.itemAt(i);
+                        r.push(it ? `${i}:${it.appKey}${it.isLauncher ? "[L]" : ""}@${Math.round(it.x)}/${it.slot ? Math.round(it.slot.x) : "-"}${it.visible ? "" : "(hidden)"}` : `${i}:?`);
+                    }
+                    const m = [];
+                    for (let i = 0; i < tasksModel.count; ++i)
+                        m.push(DockSystem.launcherKey(tasksModel.data(tasksModel.makeModelIndex(i), TaskManager.AbstractTasksModel.LauncherUrlWithoutIcon) ?? ""));
+                    console.warn("SELFTEST", why, "| model", m.join(","), "| bg", Math.round(dock.layout.bgLeft), "-", Math.round(dock.layout.bgRight),
+                                 "|", r.join(" "), "| launchers", tasksModel.launcherList.map(u => DockSystem.launcherKey(u)).join(","));
+                };
+                const simulateDrag = (row, gap) => {
+                    const it = taskRepeater.itemAt(row);
+                    dock.beginTaskDrag(it);
+                    dock.dragInfo = { internal: true, apps: [], dirs: [], files: [] };
+                    dock.gapIndex = gap;
+                    dock.dragDropped({ accept: () => {} });
+                    dock.finishTaskDrag(it, Qt.MoveAction);
+                };
+                if (step === 0) {
+                    dock.selfTestLaunchers = tasksModel.launcherList.slice();
+                    dump("start");
+                    simulateDrag(0, dock.layout.baseTaskRows.length - 1);
+                    dump("moved first->last (immediate)");
+                    Qt.callLater(() => dump("moved first->last (next tick)"));
+                } else if (step === 1) {
+                    dump("settled");
+                    simulateDrag(taskRepeater.count - 1, 0);
+                    dump("moved last->first (immediate)");
+                } else if (step === 2) {
+                    dump("settled");
+                    simulateDrag(1, 3);
+                    dump("moved 1->gap3 (immediate)");
+                } else if (step === 3) {
+                    dump("settled");
+                } else {
                     Qt.quit();
                 }
                 return;
