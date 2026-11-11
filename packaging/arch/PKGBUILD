@@ -1,0 +1,27 @@
+# Maintainer: txj-xyz
+pkgname=macdock
+pkgver=1.0.0
+pkgrel=1
+pkgdesc='A macOS-style dock for KDE Plasma 6 (Wayland)'
+arch=('x86_64')
+url='https://github.com/txj-xyz/macdock'
+license=('LicenseRef-unknown')
+depends=(qt6-base qt6-declarative qt6-wayland layer-shell-qt plasma-workspace kpipewire
+         kirigami kio kconfig kcoreaddons kdbusaddons kservice kwindowsystem kglobalaccel libkscreen)
+makedepends=(cmake qt6-shadertools)
+optdepends=('kwin-effects-glass-git: the Liquid Glass theme (real refraction behind the dock)')
+# Local builds: run ./make-tarball.sh first. For a release, use the tagged tarball instead:
+#   source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cmake -S "$pkgname-$pkgver" -B build \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build build
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+}

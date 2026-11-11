@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=MacDock
+GenericName=Dock
+Comment=A macOS-style dock for KDE Plasma
+Exec=@MACDOCK_EXEC@
+Icon=macdock
+Terminal=false
+Categories=Qt;KDE;System;
+Keywords=dock;taskbar;launcher;panel;
+StartupNotify=false
+X-KDE-Wayland-Interfaces=org_kde_plasma_window_management,zkde_screencast_unstable_v1,org_kde_plasma_activation_feedback
+Actions=Settings;
+
+[Desktop Action Settings]
+Name=Dock Settings
+Exec=@MACDOCK_EXEC@ --settings
