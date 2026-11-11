@@ -119,7 +119,6 @@ Window {
         onTriggered: dock.applyLiquidGlass()
     }
     onHeightChanged: { publishGeometryRequested(); regionsDirty = true; }
-    onWidthChanged: regionsDirty = true
 
     // ================================================================ models
     TaskManager.VirtualDesktopInfo { id: virtualDesktopInfo }
@@ -127,7 +126,7 @@ Window {
     // Background apps (system tray items), shown next to the Trash.
     TrayModel {
         id: trayModel
-        active: DockSettings.showTray && (!dock.selfTest || DockSystem.env("MACDOCK_SELFTEST_TRAY") !== "" || DockSystem.env("MACDOCK_SELFTEST_HIDE") !== "")
+        active: DockSettings.showTray && (!dock.selfTest || DockSystem.env("MACDOCK_SELFTEST_TRAY") !== "" || DockSystem.env("MACDOCK_SELFTEST_TRAYADD") !== "" || DockSystem.env("MACDOCK_SELFTEST_HIDE") !== "")
         hiddenIds: DockSettings.hiddenTrayItems
     }
     readonly property real traySlotRatio: 0.8
@@ -204,7 +203,23 @@ Window {
                                           && dragTaskKey === "" && !externalDrag && hideProgress < 0.01
     property real magnifyAmount: magnifyWanted ? 1 : 0
     Behavior on magnifyAmount { NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
-    readonly property bool animateLayout: magnifyAmount < 0.001 && !resizing
+    readonly property bool animateLayout: layoutReady && magnifyAmount < 0.001 && !resizing
+    // The layout is first computed before the window has its real size (it is only
+    // shown once KScreen is ready), so everything sits around x=0 and would then
+    // slide in from the screen's left edge. Snap instead of animating until the
+    // width has settled, at startup and when moving to a screen of another width.
+    property bool layoutReady: false
+    onWidthChanged: {
+        regionsDirty = true;
+        layoutReady = false;
+        layoutReadyTimer.restart();
+    }
+    onVisibleChanged: if (visible) layoutReadyTimer.restart()
+    Timer {
+        id: layoutReadyTimer
+        interval: 250
+        onTriggered: dock.layoutReady = dock.visible && dock.width > 0
+    }
 
     readonly property var layout: computeLayout(taskRepeater.count, DockSettings.stacks.length, DockSettings.showTrash, trayModel.count,
                                                 DockSettings.hiddenApps,
@@ -1501,6 +1516,25 @@ Window {
             }
         }
     }
+    property string selfTestTrayId: ""
+    // MACDOCK_SELFTEST_TRAYADD: track how far left each tray icon gets while settling
+    Timer {
+        id: trayXSampler
+        property var minX: ({})
+        property int ticks: 0
+        interval: 8
+        repeat: true
+        onRunningChanged: if (running) ticks = 0
+        onTriggered: {
+            for (let i = 0; i < trayRepeater.count; ++i) {
+                const it = trayRepeater.itemAt(i);
+                if (it && it.visible)
+                    minX[it.itemId] = Math.min(minX[it.itemId] ?? Infinity, it.x);
+            }
+            if (++ticks > 60)
+                stop();
+        }
+    }
     function selfTestRows() {
         const r = [];
         for (let i = 0; i < taskRepeater.count; ++i)
@@ -1542,6 +1576,30 @@ Window {
                     DockSettings.setTrayItemHidden("steam", false);
                 } else if (step === 2) {
                     console.warn("SELFTEST restored: task slots", visibleTasks(), "tray", trayModel.count, "hiddenApps", JSON.stringify(DockSettings.hiddenApps), "hiddenTray", JSON.stringify(DockSettings.hiddenTrayItems));
+                } else {
+                    Qt.quit();
+                }
+                return;
+            }
+            if (DockSystem.env("MACDOCK_SELFTEST_TRAYADD") !== "") {
+                // hide a tray item, show it again, and check it doesn't slide in from the left
+                if (step === 0) {
+                    const first = trayRepeater.itemAt(0);
+                    dock.selfTestTrayId = first ? first.itemId : "";
+                    console.warn("SELFTEST tray items:", trayModel.count, "hiding", dock.selfTestTrayId);
+                    if (dock.selfTestTrayId !== "")
+                        DockSettings.setTrayItemHidden(dock.selfTestTrayId, true);
+                } else if (step === 1) {
+                    trayXSampler.minX = {};
+                    DockSettings.setTrayItemHidden(dock.selfTestTrayId, false);
+                    trayXSampler.restart();
+                } else if (step === 2) {
+                    const r = [];
+                    for (let i = 0; i < trayRepeater.count; ++i) {
+                        const it = trayRepeater.itemAt(i);
+                        r.push(`${it.itemId}: min ${Math.round(trayXSampler.minX[it.itemId] ?? -1)} rest ${Math.round(it.slot ? it.slot.x : -1)}`);
+                    }
+                    console.warn("SELFTEST tray re-added | bg", Math.round(dock.layout.bgLeft), "|", r.join(" | "));
                 } else {
                     Qt.quit();
                 }
@@ -1743,11 +1801,29 @@ Window {
         readonly property real iconTop: trayIcon.y + trayIcon.iconTop
         readonly property bool hovered: dock.hoveredItem.kind === "tray" && dock.hoveredItem.index === index
 
-        x: slot ? slot.x : 0
+        // Same as TaskDelegate: hold the last position while there is no slot and
+        // only animate once placed, or a tray icon that appears (an app starting in
+        // the background) slides in from the screen's left edge.
+        property real heldX: 0
+        property bool settled: false
+        x: slot ? slot.x : heldX
         width: slot ? slot.w : 0
         height: dock.height
         visible: slot !== null
-        Behavior on x { enabled: dock.animateLayout; NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        Behavior on x { enabled: dock.animateLayout && traySlot.settled; NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        onSlotChanged: {
+            if (!slot)
+                return;
+            heldX = slot.x;
+            if (!settled)
+                Qt.callLater(() => { traySlot.settled = true; });
+        }
+        Component.onCompleted: {
+            if (slot) {
+                heldX = slot.x;
+                Qt.callLater(() => { traySlot.settled = true; });
+            }
+        }
 
         DockIcon {
             id: trayIcon
@@ -1820,10 +1896,26 @@ Window {
         readonly property real restCenter: slot ? slot.restX + dock.s / 2 : centerX
         readonly property real iconTop: slotIcon.y + slotIcon.iconTop
 
-        x: slot ? slot.x : 0
+        // Like TraySlot: a newly added stack must not slide in from the left edge.
+        property real heldX: 0
+        property bool settled: false
+        x: slot ? slot.x : heldX
         width: slot ? slot.w : 0
         height: dock.height
-        Behavior on x { enabled: dock.animateLayout; NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        Behavior on x { enabled: dock.animateLayout && slotItem.settled; NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        onSlotChanged: {
+            if (!slot)
+                return;
+            heldX = slot.x;
+            if (!settled)
+                Qt.callLater(() => { slotItem.settled = true; });
+        }
+        Component.onCompleted: {
+            if (slot) {
+                heldX = slot.x;
+                Qt.callLater(() => { slotItem.settled = true; });
+            }
+        }
 
         DockIcon {
             id: slotIcon
