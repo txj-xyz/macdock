@@ -1,5 +1,9 @@
 # MacDock
 
+<img width="973" src="https://github.com/user-attachments/assets/1a791c7d-7080-4df3-97c0-1ddf7a770092" />
+
+<br>
+
 A macOS-style dock for KDE Plasma 6 on Wayland, built with Qt 6 / QML and KDE Frameworks.
 It runs as a `wlr-layer-shell` surface under KWin and uses Plasma's own task-manager
 backend, so windows, launchers, icons and grouping behave like the native Plasma task
