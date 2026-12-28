@@ -1297,6 +1297,10 @@ impl Dock {
         if let Some(app) = app {
             return self.icons.get(&app.icon, &apps::key(&app.id), &app.name, size);
         }
+        let window = self.windows.iter().find(|w| w.picture.is_some() && apps::key(&w.app_id) == id);
+        if let Some(window) = window {
+            return self.icons.app("", id, &window.title, window.picture.as_deref(), size);
+        }
         item.and_then(|i| self.icons.tray(i.shown_icon(), size)).or_else(|| {
             let name = if self.icons.path(id, id, id).is_some() { id } else { "application-x-executable" };
             self.icons.get(name, id, id, size)
@@ -1312,7 +1316,7 @@ impl Dock {
         match kind {
             Kind::Task(i) => {
                 let t = self.tasks.get(i)?;
-                self.icons.get(&t.icon, &t.key, &t.name, size)
+                self.icons.app(&t.icon, &t.key, &t.name, t.picture(), size)
             }
             Kind::Stack(i) => {
                 let path = self.settings.stacks.get(i)?;

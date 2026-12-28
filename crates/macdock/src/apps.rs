@@ -186,6 +186,13 @@ impl Apps {
     /// The app a window with this app id belongs to.
     pub fn for_window(&self, app_id: &str) -> Option<&App> {
         let k = key(app_id);
+        // Steam's shortcuts know their game only by its icon.
+        if let Some(game) = k.strip_prefix("steam_app_") {
+            let icon = format!("steam_icon_{game}");
+            if let Some(app) = self.by_key.values().filter(|a| a.icon == icon).min_by_key(|a| &a.id) {
+                return Some(app);
+            }
+        }
         self.by_key
             .get(&k)
             .or_else(|| self.by_class.get(&k).and_then(|k| self.by_key.get(k)))
@@ -313,6 +320,7 @@ mod tests {
         let mut apps = Apps::default();
         for a in [
             app("PoB Redux", "[Desktop Entry]\nName=PoB\nStartupWMClass=pob-redux\n"),
+            app("Some Game", "[Desktop Entry]\nName=Game\nIcon=steam_icon_42\n"),
             app("org.kde.konsole", "[Desktop Entry]\nName=Konsole\n"),
         ] {
             if !a.wm_class.is_empty() {
@@ -323,6 +331,7 @@ mod tests {
         assert_eq!(apps.for_window("pob-redux").unwrap().id, "PoB Redux");
         assert_eq!(apps.for_window("konsole").unwrap().id, "org.kde.konsole");
         assert_eq!(apps.for_launcher("applications:PoB Redux.desktop").unwrap().name, "PoB");
+        assert_eq!(apps.for_window("steam_app_42").unwrap().id, "Some Game");
         assert!(apps.for_window("nothing").is_none());
     }
 

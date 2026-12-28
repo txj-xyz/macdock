@@ -5,18 +5,21 @@
 //! dock's surface, so both have to live on the same connection.
 
 use anyhow::{Context as _, Result};
+use image::RgbaImage;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use raw_window_handle::{
     HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
 };
 use std::collections::HashMap;
+use std::io::Read;
+use std::os::fd::AsFd;
 use std::sync::{Arc, Mutex};
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, delegate_noop,
     backend::{Backend, ObjectId},
     globals::{GlobalListContents, registry_queue_init},
     protocol::{
-        wl_compositor::WlCompositor, wl_region::WlRegion, wl_registry::WlRegistry,
+        wl_callback::WlCallback, wl_compositor::WlCompositor, wl_region::WlRegion, wl_registry::WlRegistry,
         wl_surface::WlSurface,
     },
 };
@@ -36,6 +39,8 @@ pub struct WindowInfo {
     pub app_id: String,
     pub title: String,
     pub icon: String,
+    /// The icon as pixels, from a window that names none.
+    pub picture: Option<Arc<RgbaImage>>,
     pub pid: u32,
     pub active: bool,
     pub minimized: bool,
@@ -307,14 +312,61 @@ impl Dispatch<OrgKdePlasmaWindowManagement, ()> for Tracker {
     }
 }
 
+/// Asks for a window's icon. KWin writes it into a pipe, which another thread
+/// reads: this one has to keep answering KWin.
+fn fetch_icon(window: &OrgKdePlasmaWindow, connection: &Connection, qh: &QueueHandle<Tracker>) {
+    let Ok((mut from, to)) = std::io::pipe() else { return };
+    window.get_icon(to.as_fd());
+    drop(to);
+    if connection.flush().is_err() {
+        return;
+    }
+    let (window, connection, qh) = (window.clone(), connection.clone(), qh.clone());
+    let read = move || {
+        let mut data = Vec::new();
+        // KWin closes its end when done, or when the window has gone.
+        if from.read_to_end(&mut data).is_err() {
+            return;
+        }
+        let Some(picture) = crate::icons::from_qt(&data) else { return };
+        // The answer to this comes to the windows thread and wakes it.
+        connection.display().sync(&qh, Icon { window, picture: Arc::new(picture) });
+        connection.flush().ok();
+    };
+    std::thread::Builder::new().name("window icon".into()).spawn(read).ok();
+}
+
+struct Icon {
+    window: OrgKdePlasmaWindow,
+    picture: Arc<RgbaImage>,
+}
+
+impl Dispatch<WlCallback, Icon> for Tracker {
+    fn event(
+        this: &mut Self,
+        _: &WlCallback,
+        _: <WlCallback as Proxy>::Event,
+        icon: &Icon,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(uuid) = icon.window.data::<String>() else { return };
+        // It may have got a name, or gone, since.
+        if let Some(tracked) = this.windows.get_mut(uuid).filter(|t| t.info.icon.is_empty()) {
+            tracked.info.picture = Some(icon.picture.clone());
+            this.changed |= tracked.ready;
+        }
+    }
+}
+
 impl Dispatch<OrgKdePlasmaWindow, String> for Tracker {
     fn event(
         this: &mut Self,
         window: &OrgKdePlasmaWindow,
         event: org_kde_plasma_window::Event,
         uuid: &String,
-        _: &Connection,
-        _: &QueueHandle<Self>,
+        connection: &Connection,
+        qh: &QueueHandle<Self>,
     ) {
         use org_kde_plasma_window::Event;
         if let Event::Unmapped = event {
@@ -330,7 +382,14 @@ impl Dispatch<OrgKdePlasmaWindow, String> for Tracker {
         match event {
             Event::TitleChanged { title } => info.title = title,
             Event::AppIdChanged { app_id } => info.app_id = app_id,
-            Event::ThemedIconNameChanged { name } => info.icon = name,
+            Event::ThemedIconNameChanged { name } => {
+                info.icon = name;
+                info.picture = None;
+            }
+            Event::IconChanged => {
+                info.icon.clear();
+                fetch_icon(window, connection, qh);
+            }
             Event::PidChanged { pid } => info.pid = pid,
             Event::StateChanged { flags } => {
                 let has = |state: State| flags & u32::from(state) != 0;
