@@ -1,0 +1,25 @@
+[package]
+name = "macdock"
+description = "A macOS-style dock for KDE Plasma"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gpui = { version = "=0.3.0", default-features = false, features = ["wayland"] }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["wayland"] }
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+log = "0.4"
+env_logger = "0.11"
+bytemuck = "1"
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+raw-window-handle = "0.6"
+serde = "1"
+serde_json = "1"
+async-signal = "0.2"
+wayland-protocols-plasma = { version = "0.3", features = ["client"] }
+zbus = "5"
+futures = "0.3"
+resvg = "0.45"
