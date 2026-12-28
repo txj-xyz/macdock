@@ -114,21 +114,22 @@ It needs Rust 1.98 or newer, and cannot run at the same time as the Qt version:
 
 ```sh
 cargo build --release
-install -Dm755 target/release/macdock ~/.local/bin/macdock-rust
+# keep the file name: KWin's glass effect knows the dock by it
+install -Dm755 target/release/macdock ~/.local/lib/macdock/macdock
 
 # KWin only lets apps with such an entry see and control windows
 cat > ~/.local/share/applications/macdock-rust.desktop <<EOF
 [Desktop Entry]
 Type=Application
 Name=MacDock (Rust)
-Exec=$HOME/.local/bin/macdock-rust
+Exec=$HOME/.local/lib/macdock/macdock
 Icon=macdock
 NoDisplay=true
 X-KDE-Wayland-Interfaces=org_kde_plasma_window_management
 EOF
 kbuildsycoca6
 
-~/.local/bin/macdock-rust
+~/.local/lib/macdock/macdock
 ```
 
 *Settings → General → Launch Dock at login* makes it the one that starts with Plasma. To try it next to
