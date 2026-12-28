@@ -19,9 +19,14 @@ QQC2.ApplicationWindow {
     minimumWidth: Kirigami.Units.gridUnit * 34
     minimumHeight: Kirigami.Units.gridUnit * 20
 
-    onVisibleChanged: if (visible) DockSystem.refreshEffects()
+    onVisibleChanged: if (visible) {
+        DockSystem.refreshEffects();
+        DockSystem.refreshIconThemes();
+    }
 
     readonly property bool liquidControls: DockSettings.glassMaterial === 1 && DockSystem.liquidGlassInstalled
+    // The Dock's own Liquid Glass lens (vendor/liquidglass optics) needs nothing installed.
+    readonly property bool lensControls: DockSettings.glassMaterial === 1
 
     component SizeSlider: RowLayout {
         id: sliderRow
@@ -230,7 +235,7 @@ QQC2.ApplicationWindow {
                     text: Theme.solid
                         ? "Flat, opaque panels with no blur, glass shader or shadows. Uses the least GPU."
                         : DockSettings.glassMaterial === 1
-                        ? "Bends and blurs what is behind the Dock using KWin's Glass effect."
+                        ? "Bends, frosts and lights the wallpaper behind the Dock like a slab of glass. When a window is behind the Dock it switches to frosted glass."
                         : "MacDock's own glass, drawn with a shader over KWin's Blur effect."
                 }
                 QQC2.ComboBox {
@@ -252,7 +257,7 @@ QQC2.ApplicationWindow {
                     Layout.maximumWidth: Kirigami.Units.gridUnit * 22
                     visible: DockSettings.glassMaterial === 1 && !DockSystem.liquidGlassInstalled
                     type: Kirigami.MessageType.Information
-                    text: "Liquid Glass uses the KWin “Glass” effect (kwin-effects-glass), which bends and blurs what is behind the Dock like macOS. It isn’t installed yet; until it is, the Dock uses its own glass."
+                    text: "Optional: the KWin “Glass” effect (kwin-effects-glass) also bends windows behind the Dock, and its menus and previews. It isn’t installed."
                     actions: [
                         Kirigami.Action {
                             text: "Install…"
@@ -308,11 +313,11 @@ QQC2.ApplicationWindow {
                 Kirigami.Separator {
                     Kirigami.FormData.isSection: true
                     Kirigami.FormData.label: "Liquid Glass"
-                    visible: settingsWindow.liquidControls
+                    visible: settingsWindow.lensControls
                 }
                 SizeSlider {
                     Kirigami.FormData.label: "Refraction:"
-                    visible: settingsWindow.liquidControls
+                    visible: settingsWindow.lensControls
                     leftLabel: "Subtle"
                     rightLabel: "Strong"
                     unit: ""
@@ -323,7 +328,7 @@ QQC2.ApplicationWindow {
                 }
                 SizeSlider {
                     Kirigami.FormData.label: "Bevel width:"
-                    visible: settingsWindow.liquidControls
+                    visible: settingsWindow.lensControls
                     leftLabel: "Thin"
                     rightLabel: "Wide"
                     unit: ""
@@ -334,7 +339,7 @@ QQC2.ApplicationWindow {
                 }
                 SizeSlider {
                     Kirigami.FormData.label: "Color fringing:"
-                    visible: settingsWindow.liquidControls
+                    visible: settingsWindow.lensControls
                     leftLabel: "None"
                     rightLabel: "Prism"
                     unit: ""
@@ -345,7 +350,7 @@ QQC2.ApplicationWindow {
                 }
                 SizeSlider {
                     Kirigami.FormData.label: "Frost:"
-                    visible: settingsWindow.liquidControls
+                    visible: settingsWindow.lensControls
                     leftLabel: "Clear"
                     rightLabel: "Frosted"
                     unit: ""
@@ -359,6 +364,74 @@ QQC2.ApplicationWindow {
                     text: "Edge lighting on menus and previews"
                     checked: DockSettings.liquidEdgeLighting
                     onToggled: DockSettings.liquidEdgeLighting = checked
+                }
+
+                Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: "Icons" }
+
+                QQC2.Switch {
+                    Kirigami.FormData.label: "macOS-style icons:"
+                    checked: DockSettings.macIcons
+                    onToggled: DockSettings.macIcons = checked
+                }
+                QQC2.ComboBox {
+                    Kirigami.FormData.label: "Icon set:"
+                    visible: DockSettings.macIcons && DockSystem.macIconThemes.length > 1
+                    model: ["Automatic (" + DockSystem.macIconThemes[0] + ")"].concat(DockSystem.macIconThemes)
+                    currentIndex: Math.max(0, DockSystem.macIconThemes.indexOf(DockSettings.macIconTheme) + 1)
+                    onActivated: index => DockSettings.macIconTheme = index === 0 ? "" : DockSystem.macIconThemes[index - 1]
+                }
+                HintLabel {
+                    visible: DockSettings.macIcons && DockSystem.macIconThemes.length > 0
+                    text: "Only the Dock’s icons change. Apps the set has no icon for keep your usual one."
+                }
+                Kirigami.InlineMessage {
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: Kirigami.Units.gridUnit * 22
+                    visible: DockSettings.macIcons && DockSystem.macIconThemes.length === 0
+                    type: Kirigami.MessageType.Information
+                    text: "macOS-style icons need a macOS-like icon theme, such as MacTahoe (macOS 26 style) or WhiteSur. None is installed yet."
+                    actions: [
+                        Kirigami.Action {
+                            text: "Install MacTahoe…"
+                            icon.name: "install"
+                            visible: DockSystem.aurHelperAvailable
+                            onTriggered: DockSystem.installMacIcons()
+                        },
+                        Kirigami.Action {
+                            text: "Check Again"
+                            icon.name: "view-refresh"
+                            onTriggered: DockSystem.refreshIconThemes()
+                        },
+                        Kirigami.Action {
+                            text: "Website"
+                            icon.name: "internet-services"
+                            onTriggered: DockSystem.openMacIconsHomepage()
+                        }
+                    ]
+                }
+
+                QQC2.Switch {
+                    Kirigami.FormData.label: "Use my own icons:"
+                    checked: DockSettings.customIcons
+                    onToggled: DockSettings.customIcons = checked
+                }
+                HintLabel {
+                    visible: DockSettings.customIcons
+                    text: "Put .icns, .png or .svg files (such as genuine macOS icons copied from a Mac) in the icons folder. "
+                        + "Name each one after the app (Firefox.icns, org.kde.dolphin.png), or right-click an app in the Dock and choose Options → Change Icon…. "
+                        + "Trash uses trash and trash-full. These win over the icon set above."
+                }
+                RowLayout {
+                    visible: DockSettings.customIcons
+                    QQC2.Button {
+                        text: "Open Icons Folder"
+                        icon.name: "folder-open"
+                        onClicked: DockSystem.openCustomIconsFolder()
+                    }
+                    QQC2.Label {
+                        opacity: 0.7
+                        text: DockSystem.customIconCount === 1 ? "1 icon" : DockSystem.customIconCount + " icons"
+                    }
                 }
             }
 

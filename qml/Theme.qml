@@ -34,6 +34,10 @@ QtObject {
     readonly property color glassBorder: solid ? (dark ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(0, 0, 0, 0.12))
                                                : dark ? Qt.rgba(0, 0, 0, 0.55) : Qt.rgba(0, 0, 0, 0.09)
     readonly property color glassShadow: Qt.rgba(0, 0, 0, dark ? 0.40 : 0.16)
+    // Liquid Glass lens (LiquidGlassLens.qml): the refracted wallpaper only needs
+    // a whisper of tint, like liquidglass.dev's --lg-tint.
+    readonly property color lensTint: dark ? Qt.rgba(0.05, 0.05, 0.07, 0.24) : Qt.rgba(1, 1, 1, 0.16)
+    readonly property color lensBorder: dark ? Qt.rgba(0, 0, 0, 0.30) : Qt.rgba(0, 0, 0, 0.08)
 
     // --- menus, popovers and labels (a little denser than the dock)
     readonly property color popoverTint: solid
