@@ -57,6 +57,13 @@ class DockSettings : public QObject
     Q_PROPERTY(int liquidFringing MEMBER m_liquidFringing NOTIFY liquidFringingChanged)       // 0..20
     Q_PROPERTY(int liquidBlur MEMBER m_liquidBlur NOTIFY liquidBlurChanged)                   // 1..15
     Q_PROPERTY(bool liquidEdgeLighting MEMBER m_liquidEdgeLighting NOTIFY liquidEdgeLightingChanged)
+    // macOS-style icons: the dock (only) uses an installed macOS-like icon theme
+    // (MacTahoe, WhiteSur...). Empty theme = pick the best installed one.
+    Q_PROPERTY(bool macIcons MEMBER m_macIcons NOTIFY macIconsChanged)
+    Q_PROPERTY(QString macIconTheme MEMBER m_macIconTheme NOTIFY macIconThemeChanged)
+    // The user's own icon files (e.g. genuine macOS .icns copied from a Mac), kept in
+    // ~/.local/share/macdock/icons. They take precedence over any icon theme.
+    Q_PROPERTY(bool customIcons MEMBER m_customIcons NOTIFY customIconsChanged)
 
     // Meta ("Windows") key
     Q_PROPERTY(bool metaRevealsDock MEMBER m_metaRevealsDock NOTIFY metaRevealsDockChanged)
@@ -112,6 +119,9 @@ Q_SIGNALS:
     void liquidFringingChanged();
     void liquidBlurChanged();
     void liquidEdgeLightingChanged();
+    void macIconsChanged();
+    void macIconThemeChanged();
+    void customIconsChanged();
     void metaRevealsDockChanged();
     void metaLauncherCommandChanged();
     void showTrashChanged();
@@ -160,6 +170,9 @@ private:
     int m_liquidFringing = 3;
     int m_liquidBlur = 4;
     bool m_liquidEdgeLighting = true;
+    bool m_macIcons = false;
+    QString m_macIconTheme;
+    bool m_customIcons = false;
     bool m_metaRevealsDock = true;
     QString m_metaLauncherCommand;
 

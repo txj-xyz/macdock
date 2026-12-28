@@ -43,6 +43,7 @@ qt_add_qml_module(macdock
         qml/Main.qml
         qml/Theme.qml
         qml/GlassPanel.qml
+        qml/LiquidGlassLens.qml
         qml/DockIcon.qml
         qml/TaskDelegate.qml
         qml/LabelBubble.qml
@@ -60,6 +61,7 @@ qt_add_shaders(macdock "macdock_shaders"
     PREFIX "/qt/qml/MacDock"
     FILES
         shaders/glass.frag
+        shaders/liquidglass.frag
 )
 
 target_link_libraries(macdock PRIVATE

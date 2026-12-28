@@ -162,11 +162,13 @@ Window {
         }
     }
 
-    // Ungrouped list of visible windows on this desktop, for "dodge windows".
-    // A second TasksModel tracks every window, so it only exists in dodge mode.
+    // Ungrouped list of visible windows on this desktop, for "dodge windows" and
+    // for the Liquid Glass lens (which only shows the wallpaper truthfully while no
+    // window is behind the dock). A second TasksModel tracks every window, so it
+    // only exists when one of them needs it.
     Instantiator {
         id: dodgeModelHolder
-        model: dock.visibilityMode === 2 ? 1 : 0
+        model: dock.visibilityMode === 2 || dock.lensWanted ? 1 : 0
         delegate: TaskManager.TasksModel {
             groupMode: TaskManager.TasksModel.GroupDisabled
             sortMode: TaskManager.TasksModel.SortDisabled
@@ -419,6 +421,11 @@ Window {
     // ================================================================ visibility
     property bool revealed: false
     property bool overlapping: false
+    // --- Liquid Glass lens (LiquidGlassLens.qml, ported from vendor/liquidglass)
+    readonly property bool lensWanted: DockSettings.glassMaterial === 1 && DockSettings.blurBehind
+                                       && controller.wallpaper.toString() !== ""
+    // A window is behind the bar: the lens would show wallpaper where the window is.
+    property bool lensOccluded: false
     readonly property bool holdOpen: anyPopupOpen || previewPopup.visible || dragTaskKey !== "" || externalDrag || resizing
     property bool forceHidden: false // self-test only
     readonly property bool wantVisible: !forceHidden && (visibilityMode === 0 || holdOpen || revealed || keyRevealed
@@ -520,20 +527,25 @@ Window {
     function computeOverlap() {
         if (visibilityMode !== 2)
             return false;
+        return windowOverBar(DockSettings.dodgeActiveOnly, false);
+    }
+    // Is a (the active, with activeOnly) window over the bar at rest (or, with
+    // current, wherever the bar is now, magnified or not)?
+    function windowOverBar(activeOnly, current) {
         const R = TaskManager.AbstractTasksModel;
         if (!windowsModel)
             return false;
         const g = screenGeometry;
         const L = layout;
-        const rx = g.x + L.restBgLeft;
+        const rx = g.x + (current ? Math.min(L.restBgLeft, L.bgLeft) : L.restBgLeft);
         const ry = g.y + g.height - floatGap - barH;
-        const rr = g.x + L.restBgRight;
+        const rr = g.x + (current ? Math.max(L.restBgRight, L.bgRight) : L.restBgRight);
         const rb = g.y + g.height;
         for (let i = 0; i < windowsModel.count; ++i) {
             const idx = windowsModel.makeModelIndex(i);
             if (windowsModel.data(idx, R.IsWindow) !== true || windowsModel.data(idx, R.IsHidden) === true)
                 continue;
-            if (DockSettings.dodgeActiveOnly && windowsModel.data(idx, R.IsActive) !== true)
+            if (activeOnly && windowsModel.data(idx, R.IsActive) !== true)
                 continue;
             const wg = windowsModel.data(idx, R.Geometry);
             if (!wg || !(wg.width > 0))
@@ -546,10 +558,14 @@ Window {
     Timer {
         id: overlapTimer
         interval: 60
-        onTriggered: dock.overlapping = dock.computeOverlap()
+        onTriggered: {
+            dock.overlapping = dock.computeOverlap();
+            dock.lensOccluded = dock.lensWanted && dock.windowOverBar(false, true);
+        }
     }
+    onLensWantedChanged: overlapTimer.restart()
     Connections {
-        target: dock.visibilityMode === 2 ? dock.windowsModel : null
+        target: dock.visibilityMode === 2 || dock.lensWanted ? dock.windowsModel : null
         function onDataChanged() { overlapTimer.restart(); }
         function onRowsInserted() { overlapTimer.restart(); }
         function onRowsRemoved() { overlapTimer.restart(); }
@@ -563,7 +579,7 @@ Window {
     }
     onScreenGeometryChanged: overlapTimer.restart()
     onLayoutChanged: {
-        if (visibilityMode === 2 && (layout.restBgLeft !== _lastRestLeft || layout.restBgRight !== _lastRestRight)) {
+        if ((visibilityMode === 2 || lensWanted) && (layout.restBgLeft !== _lastRestLeft || layout.restBgRight !== _lastRestRight)) {
             _lastRestLeft = layout.restBgLeft;
             _lastRestRight = layout.restBgRight;
             overlapTimer.restart();
@@ -899,6 +915,12 @@ Window {
             options.push({ separator: true });
             options.push({ text: "Edit Application…", icon: "document-edit", action: () => DockSystem.editApplication(url) });
         }
+        const key = task.appKey;
+        options.push({ separator: true });
+        options.push({ text: "Change Icon…", icon: "preferences-desktop-icons", enabled: key !== "",
+                       action: () => DockSystem.chooseCustomIcon(key) });
+        if (DockSystem.hasCustomIcon(key))
+            options.push({ text: "Use Default Icon", action: () => DockSystem.resetCustomIcon(key) });
         if (task.hasWindows && (task.model.AppPid ?? 0) > 0) {
             const pid = task.model.AppPid;
             options.push({ separator: true });
@@ -1319,6 +1341,26 @@ Window {
                 Behavior on x { enabled: dock.animateLayout; NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
                 Behavior on width { enabled: dock.animateLayout; NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
 
+                // Liquid Glass: the wallpaper behind the bar, refracted (vendor/liquidglass's
+                // <lg-dock> shelf). The settings sliders map onto the library's optics.
+                LiquidGlassLens {
+                    anchors.fill: parent
+                    active: dock.lensWanted && !dock.lensOccluded
+                    source: controller.wallpaper
+                    fillMode: controller.wallpaperFillMode
+                    backgroundColor: controller.wallpaperColor
+                    screenSize: Qt.size(dock.screenGeometry.width, dock.screenGeometry.height)
+                    // The surface spans the screen's width and sits on its bottom edge.
+                    screenPos: Qt.point(barBg.x, dock.screenGeometry.height - dock.height + barBg.y + dock.hideOffset)
+                    radius: barBg.radius
+                    refraction: DockSettings.liquidRefraction * 1.8                 // 10 -> 18 px
+                    bezel: Math.max(0.15, Math.min(1, DockSettings.liquidEdgeSize / 4)) // 2 -> 0.5
+                    chroma: DockSettings.liquidFringing / 30                         // 3 -> 0.1
+                    blur: DockSettings.liquidBlur * 0.5                              // 4 -> 2 px
+                    tint: Theme.lensTint
+                    borderColor: Theme.lensBorder
+                }
+
                 // Empty bar space: right-click for the dock menu.
                 MouseArea {
                     anchors.fill: parent
@@ -1452,6 +1494,7 @@ Window {
                 visible: DockSettings.showTrash && slot !== null
                 slot: dock.layout.trash
                 iconSource: DockSystem.trashEmpty ? "user-trash" : "user-trash-full"
+                iconKey: DockSystem.trashEmpty ? "trash" : "trash-full"
                 label: "Trash"
                 hovered: dock.hoveredItem.kind === "trash"
                 isDropTarget: dock.dropTarget.kind === "trash"
@@ -1837,6 +1880,7 @@ Window {
             // centred where a full-size icon's centre would be
             y: dock.barBottom - dock.padBottom - (traySlot.width / dock.traySlotRatio) / 2 - height / 2
             source: traySlot.icon
+            appName: traySlot.title
             pressed: trayMouse.pressed && trayMouse.containsMouse
         }
 
@@ -1890,6 +1934,7 @@ Window {
 
         property var slot: null
         property var iconSource
+        property string iconKey // name of a matching custom icon file, e.g. "trash"
         property string label
         property bool hovered: false
         property bool isDropTarget: false
@@ -1928,6 +1973,8 @@ Window {
             size: slotItem.width
             renderSize: dock.renderSize
             source: slotItem.iconSource
+            appKey: slotItem.iconKey
+            appName: slotItem.label
             pressed: slotMouse.pressed && slotMouse.containsMouse
             highlighted: slotItem.isDropTarget
         }

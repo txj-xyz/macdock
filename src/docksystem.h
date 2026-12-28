@@ -1,7 +1,9 @@
 #pragma once
 
+#include <KConfigWatcher>
 #include <KService>
 #include <QHash>
+#include <QIcon>
 #include <QObject>
 #include <QPointer>
 #include <QQmlEngine>
@@ -9,6 +11,7 @@
 #include <QUrl>
 
 class KDirWatch;
+class QTimer;
 
 /**
  * Glue to the rest of the desktop: KWin effects (genie / blur), window
@@ -33,6 +36,13 @@ class DockSystem : public QObject
     Q_PROPERTY(bool launchAtLogin READ launchAtLogin WRITE setLaunchAtLogin NOTIFY launchAtLoginChanged)
     Q_PROPERTY(bool trashEmpty READ trashEmpty NOTIFY trashEmptyChanged)
     Q_PROPERTY(QString version READ version CONSTANT)
+    // macOS-style icon themes installed on the system (MacTahoe, WhiteSur...), best first.
+    Q_PROPERTY(QStringList macIconThemes READ macIconThemes NOTIFY macIconThemesChanged)
+    // The icon theme the dock is using instead of the system's; empty = system theme.
+    Q_PROPERTY(QString iconTheme READ iconTheme NOTIFY iconThemeChanged)
+    // Folder holding the user's own icon files, and how many it holds.
+    Q_PROPERTY(QString customIconsFolder READ customIconsFolder CONSTANT)
+    Q_PROPERTY(int customIconCount READ customIconCount NOTIFY customIconsChanged)
 
 public:
     static DockSystem *instance();
@@ -54,6 +64,10 @@ public:
 
     bool trashEmpty() const { return m_trashEmpty; }
     QString version() const { return QStringLiteral(MACDOCK_VERSION); }
+    QStringList macIconThemes() const { return m_macIconThemes; }
+    QString iconTheme() const { return m_iconTheme; }
+    QString customIconsFolder() const;
+    int customIconCount() const { return m_customIcons.size(); }
 
     // KWin
     Q_INVOKABLE void refreshEffects();
@@ -67,6 +81,27 @@ public:
     Q_INVOKABLE void applyLiquidGlass(bool enabled, const QVariantMap &params);
     Q_INVOKABLE void installLiquidGlass();
     Q_INVOKABLE void openLiquidGlassHomepage();
+
+    // macOS-style icons: only the dock's own process switches icon theme
+    // (QIcon::setThemeName), the rest of the desktop keeps the system theme.
+    Q_INVOKABLE void refreshIconThemes();
+    Q_INVOKABLE void installMacIcons();
+    Q_INVOKABLE void openMacIconsHomepage();
+    /// Icon names given to Kirigami are resolved by KIconLoader, which always uses
+    /// the system theme. While the dock has its own theme, this turns a name into
+    /// a QIcon from that theme; anything else (QIcon, path, URL) is returned as is.
+    ///
+    /// With "Use my own icons" on, a file in customIconsFolder() wins first. It is
+    /// matched by name (case ignored, any supported extension) against, in order:
+    /// the app key (e.g. org.kde.konsole), its last part (konsole), the icon
+    /// name and the app's display name (e.g. "Visual Studio Code.icns").
+    Q_INVOKABLE QVariant themedIcon(const QVariant &source, const QString &appKey = QString(), const QString &appName = QString()) const;
+    Q_INVOKABLE void refreshCustomIcons();
+    Q_INVOKABLE void openCustomIconsFolder();
+    /// Lets the user pick an image file and copies it in as <appKey>.<ext>.
+    Q_INVOKABLE void chooseCustomIcon(const QString &appKey);
+    Q_INVOKABLE bool hasCustomIcon(const QString &appKey) const;
+    Q_INVOKABLE void resetCustomIcon(const QString &appKey);
 
     /// Removes the obsolete kwinrc [ModifierOnlyShortcuts] entry written by
     /// MacDock 1.0 (KWin 6.8 handles a lone Meta through KGlobalAccel instead).
@@ -127,6 +162,9 @@ Q_SIGNALS:
     void metaKeyTapped();
     /// MacDock's own "Show/Hide Dock" global shortcut was pressed.
     void toggleDockRequested();
+    void macIconThemesChanged();
+    void iconThemeChanged();
+    void customIconsChanged();
 
 private Q_SLOTS:
     void onGlobalShortcutPressed(const QString &component, const QString &shortcut, qlonglong timestamp);
@@ -139,6 +177,9 @@ private:
     void withActivationToken(const QString &appId, std::function<void(const QByteArray &)> callback);
     static void setKWinEffect(const QString &name, bool enabled);
     static QString autostartDir();
+    void updateIconTheme();
+    QString customIconPath(const QStringList &names) const;
+    QStringList customIconFiles(const QString &appKey) const;
 
     QPointer<QQuickWindow> m_window;
     QHash<QString, QPointer<KPropertiesDialog>> m_editDialogs; // by desktop file path
@@ -154,4 +195,15 @@ private:
     bool ownsMetaKey() const;
     void takeMetaKey(bool take);
     KDirWatch *m_trashWatch = nullptr;
+
+    QStringList m_macIconThemes;
+    QString m_iconTheme;
+    QString m_systemIconTheme;     // the user's icon theme (kdeglobals)
+    QString m_systemFallbackTheme; // the platform's fallback theme, restored when switching back
+    KConfigWatcher::Ptr m_globalsWatcher;
+
+    QHash<QString, QString> m_customIcons; // lower-case base name -> file path
+    mutable QHash<QString, QIcon> m_customIconCache; // by file path
+    KDirWatch *m_customIconsWatch = nullptr;
+    QTimer *m_customIconsRescan = nullptr;
 };

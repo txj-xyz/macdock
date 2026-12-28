@@ -4,6 +4,7 @@
 
 #include <KApplicationTrader>
 #include <KConfigGroup>
+#include <KConfigWatcher>
 #include <KDirWatch>
 #include <KIO/ApplicationLauncherJob>
 #include <KIO/CommandLauncherJob>
@@ -28,9 +29,13 @@
 #include <QDBusVariant>
 #include <QDir>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QLineEdit>
 #include <QGuiApplication>
+#include <QIcon>
+#include <QRegularExpression>
+#include <QTimer>
 #include <QStandardPaths>
 
 #include <signal.h>
@@ -44,6 +49,13 @@ const QString DockDesktopId = QStringLiteral("macdock.desktop");
 const QString GlassEffectId = QStringLiteral("glass");
 const QString GlassConfigGroup = QStringLiteral("Effect-blurplus");
 const QString DockWindowClass = QStringLiteral("macdock");
+const QString MacIconsPackage = QStringLiteral("mactahoe-icon-theme-git");
+
+QString systemIconThemeName()
+{
+    const KConfigGroup icons(KSharedConfig::openConfig(QStringLiteral("kdeglobals"), KConfig::NoGlobals), QStringLiteral("Icons"));
+    return icons.readEntry("Theme", QStringLiteral("breeze"));
+}
 
 QStringList listOfEffects()
 {
@@ -114,6 +126,45 @@ DockSystem::DockSystem(QObject *parent)
     connect(m_trashWatch, &KDirWatch::created, this, &DockSystem::updateTrashState);
     connect(m_trashWatch, &KDirWatch::deleted, this, &DockSystem::updateTrashState);
     updateTrashState();
+
+    // macOS-style icons. Remember the user's own theme first: switching the dock's
+    // theme changes QIcon::themeName() for this process.
+    m_systemIconTheme = systemIconThemeName();
+    m_systemFallbackTheme = QIcon::fallbackThemeName();
+    refreshIconThemes();
+    auto *settings = DockSettings::instance();
+    connect(settings, &DockSettings::macIconsChanged, this, &DockSystem::updateIconTheme);
+    connect(settings, &DockSettings::macIconThemeChanged, this, &DockSystem::updateIconTheme);
+    // Changing the system icon theme makes the platform theme reset ours: re-apply after it.
+    m_globalsWatcher = KConfigWatcher::create(KSharedConfig::openConfig(QStringLiteral("kdeglobals"), KConfig::NoGlobals));
+    connect(m_globalsWatcher.data(), &KConfigWatcher::configChanged, this, [this](const KConfigGroup &group) {
+        if (group.name() == QLatin1String("Icons")) {
+            m_systemIconTheme = systemIconThemeName();
+            QTimer::singleShot(250, this, [this] {
+                m_iconTheme.clear(); // force a re-apply
+                updateIconTheme();
+            });
+        }
+    });
+    updateIconTheme();
+
+    // The user's own icon files: rescan (debounced) whenever the folder changes.
+    m_customIconsRescan = new QTimer(this);
+    m_customIconsRescan->setSingleShot(true);
+    m_customIconsRescan->setInterval(250);
+    connect(m_customIconsRescan, &QTimer::timeout, this, &DockSystem::refreshCustomIcons);
+    m_customIconsWatch = new KDirWatch(this);
+    m_customIconsWatch->addDir(customIconsFolder()); // also notices the folder being created
+    for (auto signal : {&KDirWatch::dirty, &KDirWatch::created, &KDirWatch::deleted}) {
+        connect(m_customIconsWatch, signal, m_customIconsRescan, qOverload<>(&QTimer::start));
+    }
+    connect(settings, &DockSettings::customIconsChanged, this, [this] {
+        if (DockSettings::instance()->property("customIcons").toBool()) {
+            QDir().mkpath(customIconsFolder());
+        }
+        Q_EMIT iconThemeChanged(); // re-render every dock icon
+    });
+    refreshCustomIcons();
 }
 
 void DockSystem::setWindow(QQuickWindow *window)
@@ -684,6 +735,275 @@ void DockSystem::installLiquidGlass()
 void DockSystem::openLiquidGlassHomepage()
 {
     openUrl(QUrl(QStringLiteral("https://github.com/4v3ngR/kwin-effects-glass")));
+}
+
+// ---------------------------------------------------------------- macOS icons
+
+void DockSystem::refreshIconThemes()
+{
+    // Community icon sets modelled on macOS (we never ship Apple's own artwork).
+    static const QRegularExpression macLike(QStringLiteral("^(MacTahoe|WhiteSur|McMojave|McSur|Cupertino|Mkos-Big-Sur|BigSur|Monterey|Ventura|Sonoma|Sequoia|macOS)"),
+                                            QRegularExpression::CaseInsensitiveOption);
+    QStringList dirs = QStandardPaths::locateAll(QStandardPaths::GenericDataLocation, QStringLiteral("icons"), QStandardPaths::LocateDirectory);
+    dirs.prepend(QDir::homePath() + QStringLiteral("/.icons"));
+
+    QStringList found;
+    for (const QString &dir : std::as_const(dirs)) {
+        const QStringList entries = QDir(dir).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+        for (const QString &name : entries) {
+            if (found.contains(name) || !macLike.match(name).hasMatch()) {
+                continue;
+            }
+            const QString index = dir + QLatin1Char('/') + name + QStringLiteral("/index.theme");
+            if (!QFileInfo::exists(index)) {
+                continue;
+            }
+            // Cursor themes have an index.theme too, but no icon directories.
+            const KConfigGroup theme(KSharedConfig::openConfig(index, KConfig::SimpleConfig), QStringLiteral("Icon Theme"));
+            if (theme.readEntry("Directories", QString()).isEmpty()) {
+                continue;
+            }
+            found.append(name);
+        }
+    }
+    // Newest look first (MacTahoe = macOS 26), and each family's plain variant before -dark/-light.
+    const auto rank = [](const QString &name) {
+        const int family = name.startsWith(QLatin1String("MacTahoe"), Qt::CaseInsensitive) ? 0
+            : name.startsWith(QLatin1String("WhiteSur"), Qt::CaseInsensitive)              ? 1
+                                                                                            : 2;
+        return family * 10 + (name.contains(QLatin1Char('-')) ? 1 : 0);
+    };
+    std::sort(found.begin(), found.end(), [&rank](const QString &a, const QString &b) {
+        const int ra = rank(a), rb = rank(b);
+        return ra != rb ? ra < rb : a.compare(b, Qt::CaseInsensitive) < 0;
+    });
+    if (found != m_macIconThemes) {
+        m_macIconThemes = found;
+        Q_EMIT macIconThemesChanged();
+        updateIconTheme();
+    }
+}
+
+void DockSystem::updateIconTheme()
+{
+    const auto *settings = DockSettings::instance();
+    QString wanted;
+    if (settings->property("macIcons").toBool() && !m_macIconThemes.isEmpty()) {
+        const QString chosen = settings->property("macIconTheme").toString();
+        wanted = m_macIconThemes.contains(chosen) ? chosen : m_macIconThemes.first();
+    }
+    if (wanted == m_iconTheme && QIcon::themeName() == (wanted.isEmpty() ? m_systemIconTheme : wanted)) {
+        return;
+    }
+    m_iconTheme = wanted;
+    if (wanted.isEmpty()) {
+        QIcon::setFallbackThemeName(m_systemFallbackTheme);
+        QIcon::setThemeName(m_systemIconTheme);
+    } else {
+        // Apps the macOS set has no icon for keep the user's usual icon.
+        QIcon::setFallbackThemeName(m_systemIconTheme);
+        QIcon::setThemeName(wanted);
+    }
+    Q_EMIT iconThemeChanged();
+}
+
+QVariant DockSystem::themedIcon(const QVariant &source, const QString &appKey, const QString &appName) const
+{
+    if (!m_customIcons.isEmpty() && DockSettings::instance()->property("customIcons").toBool()) {
+        QStringList names;
+        if (!appKey.isEmpty()) {
+            names << appKey;
+            const qsizetype dot = appKey.lastIndexOf(QLatin1Char('.'));
+            if (dot > 0 && dot < appKey.size() - 1) {
+                names << appKey.mid(dot + 1); // org.kde.konsole -> konsole
+            }
+        }
+        if (source.typeId() == QMetaType::QString) {
+            const QString name = source.toString();
+            if (!name.contains(QLatin1Char('/')) && !name.contains(QLatin1Char(':'))) {
+                names << name;
+            }
+        } else if (source.canConvert<QIcon>()) {
+            names << source.value<QIcon>().name();
+        }
+        names << appName;
+        const QString path = customIconPath(names);
+        if (!path.isEmpty()) {
+            auto it = m_customIconCache.constFind(path);
+            if (it == m_customIconCache.constEnd()) {
+                // QIcon reads every size stored in an .icns/.ico, so it stays sharp when magnified.
+                it = m_customIconCache.insert(path, QIcon(path));
+            }
+            if (!it->isNull()) {
+                return QVariant::fromValue(*it);
+            }
+        }
+    }
+
+    if (m_iconTheme.isEmpty() || source.typeId() != QMetaType::QString) {
+        return source;
+    }
+    const QString name = source.toString();
+    if (name.isEmpty() || name.contains(QLatin1Char('/')) || name.contains(QLatin1Char(':'))) {
+        return source; // a path or URL, not a theme icon name
+    }
+    const QIcon icon = QIcon::fromTheme(name);
+    return icon.isNull() ? source : QVariant::fromValue(icon);
+}
+
+void DockSystem::installMacIcons()
+{
+    const QString helper = !QStandardPaths::findExecutable(QStringLiteral("paru")).isEmpty() ? QStringLiteral("paru") : QStringLiteral("yay");
+    // Runs in the user's terminal so they see (and authorize) exactly what is installed.
+    const QString command = QStringLiteral("sh -c '%1 -S --needed %2; echo; echo \"Done. Return to Dock Settings.\"; read -r _'").arg(helper, MacIconsPackage);
+    auto *job = new KTerminalLauncherJob(command);
+    withActivationToken(QString(), [job](const QByteArray &token) {
+        if (!token.isEmpty()) {
+            job->setStartupId(token);
+        }
+        job->start();
+    });
+}
+
+void DockSystem::openMacIconsHomepage()
+{
+    openUrl(QUrl(QStringLiteral("https://github.com/vinceliuice/MacTahoe-icon-theme")));
+}
+
+// ---------------------------------------------------------------- the user's own icons
+
+namespace
+{
+// Image formats Qt reads here (.icns via qt6-imageformats).
+const QStringList CustomIconSuffixes = {QStringLiteral("icns"), QStringLiteral("png"),  QStringLiteral("svg"),  QStringLiteral("svgz"),
+                                        QStringLiteral("webp"), QStringLiteral("ico"),  QStringLiteral("jpg"),  QStringLiteral("jpeg")};
+}
+
+QString DockSystem::customIconsFolder() const
+{
+    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/macdock/icons");
+}
+
+void DockSystem::refreshCustomIcons()
+{
+    QHash<QString, QString> found;
+    const QFileInfoList files = QDir(customIconsFolder()).entryInfoList(QDir::Files | QDir::Readable, QDir::Name);
+    for (const QFileInfo &file : files) {
+        const int rank = CustomIconSuffixes.indexOf(file.suffix().toLower());
+        if (rank < 0) {
+            continue;
+        }
+        // Several files with one name: the earlier format in the list wins (.icns before .png...).
+        const QString key = file.completeBaseName().toLower();
+        const auto existing = found.constFind(key);
+        if (existing != found.constEnd() && CustomIconSuffixes.indexOf(QFileInfo(*existing).suffix().toLower()) <= rank) {
+            continue;
+        }
+        found.insert(key, file.absoluteFilePath());
+    }
+    m_customIconCache.clear(); // a file may have been replaced under the same name
+    const bool countChanged = found.size() != m_customIcons.size();
+    m_customIcons = found;
+    if (countChanged) {
+        Q_EMIT customIconsChanged();
+    }
+    Q_EMIT iconThemeChanged();
+}
+
+QString DockSystem::customIconPath(const QStringList &names) const
+{
+    for (const QString &name : names) {
+        if (!name.isEmpty()) {
+            const QString path = m_customIcons.value(name.toLower());
+            if (!path.isEmpty()) {
+                return path;
+            }
+        }
+    }
+    return {};
+}
+
+QStringList DockSystem::customIconFiles(const QString &appKey) const
+{
+    QStringList paths;
+    if (appKey.isEmpty()) {
+        return paths;
+    }
+    const QFileInfoList files = QDir(customIconsFolder()).entryInfoList(QDir::Files);
+    for (const QFileInfo &file : files) {
+        if (file.completeBaseName().compare(appKey, Qt::CaseInsensitive) == 0 && CustomIconSuffixes.contains(file.suffix().toLower())) {
+            paths << file.absoluteFilePath();
+        }
+    }
+    return paths;
+}
+
+void DockSystem::openCustomIconsFolder()
+{
+    QDir().mkpath(customIconsFolder());
+    openUrl(QUrl::fromLocalFile(customIconsFolder()));
+}
+
+bool DockSystem::hasCustomIcon(const QString &appKey) const
+{
+    return !appKey.isEmpty() && m_customIcons.contains(appKey.toLower());
+}
+
+void DockSystem::resetCustomIcon(const QString &appKey)
+{
+    for (const QString &path : customIconFiles(appKey)) {
+        QFile::moveToTrash(path);
+    }
+    refreshCustomIcons();
+}
+
+void DockSystem::chooseCustomIcon(const QString &appKey)
+{
+    if (appKey.isEmpty() || appKey.contains(QLatin1Char('/'))) {
+        return;
+    }
+    QStringList patterns;
+    for (const QString &suffix : CustomIconSuffixes) {
+        patterns << QStringLiteral("*.") + suffix;
+    }
+    auto *dialog = new QFileDialog(nullptr, QStringLiteral("Choose an Icon"), QDir::homePath(),
+                                   QStringLiteral("Icons (%1)").arg(patterns.join(QLatin1Char(' '))));
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setFileMode(QFileDialog::ExistingFile);
+    connect(dialog, &QFileDialog::fileSelected, this, [this, appKey](const QString &source) {
+        const QString folder = customIconsFolder();
+        QDir().mkpath(folder);
+        const QString target = folder + QLatin1Char('/') + appKey + QLatin1Char('.') + QFileInfo(source).suffix().toLower();
+        if (QFileInfo(source).absoluteFilePath() == QFileInfo(target).absoluteFilePath()) {
+            return;
+        }
+        // Copy next to the old icon first, so a failed copy keeps it.
+        const QString temp = target + QStringLiteral(".part");
+        QFile::remove(temp);
+        if (!QFile::copy(source, temp)) {
+            return;
+        }
+        for (const QString &old : customIconFiles(appKey)) {
+            QFile::moveToTrash(old); // recoverable, in case it was the user's only copy
+        }
+        QFile::rename(temp, target);
+        if (!DockSettings::instance()->property("customIcons").toBool()) {
+            DockSettings::instance()->setProperty("customIcons", true); // picking one means "use it"
+        }
+        refreshCustomIcons();
+    });
+
+    withActivationToken(QString(), [dialog = QPointer<QFileDialog>(dialog)](const QByteArray &token) {
+        if (!dialog) {
+            return;
+        }
+        if (!token.isEmpty()) {
+            KWindowSystem::setCurrentXdgActivationToken(QString::fromUtf8(token));
+        }
+        dialog->show();
+        dialog->raise();
+        dialog->activateWindow();
+    });
 }
 
 // ---------------------------------------------------------------- Meta key

@@ -10,6 +10,9 @@ Item {
     id: root
 
     property var source
+    // Used to match the user's own icon files (see DockSystem.themedIcon).
+    property string appKey
+    property string appName
     property real size: 48
     property real renderSize: 96
     property bool pressed: false
@@ -41,10 +44,20 @@ Item {
         Kirigami.Icon {
             id: icon
             anchors.fill: parent
-            source: root.source
+            // The user's own icon files, else the dock's own icon theme (macOS-style icons).
+            source: DockSystem.themedIcon(root.source, root.appKey, root.appName)
             roundToIconSize: false
             smooth: true
             animated: false
+
+            // Kirigami keeps the rendered pixmap: drop it so the new theme is drawn.
+            Connections {
+                target: DockSystem
+                function onIconThemeChanged() {
+                    icon.source = "";
+                    icon.source = Qt.binding(() => DockSystem.themedIcon(root.source, root.appKey, root.appName));
+                }
+            }
         }
 
         // macOS darkens an icon while it is held down, and lights it up as a drop target.

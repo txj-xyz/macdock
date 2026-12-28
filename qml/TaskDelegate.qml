@@ -69,6 +69,8 @@ Item {
         size: task.width
         renderSize: dockView.renderSize
         source: task.icon
+        appKey: task.appKey
+        appName: task.appName
         pressed: mouse.pressed && mouse.containsMouse && !mouse.dragStarted && (mouse.pressedButtons & Qt.LeftButton)
         highlighted: task.isDropTarget
         lift: Math.max(task.bounce, task.launchLift)
