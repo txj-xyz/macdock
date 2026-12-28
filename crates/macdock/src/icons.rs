@@ -17,9 +17,12 @@ struct Theme {
 pub struct Icons {
     custom: HashMap<String, PathBuf>,
     themes: Vec<Theme>,
+    /// Whether icons that fill their whole square are fitted to macOS's grid.
+    tiles: bool,
     images: RefCell<HashMap<(PathBuf, u32), Option<Arc<RenderImage>>>>,
-    /// Icons that tray apps sent as pixels.
-    pictures: RefCell<Vec<(RgbaImage, Arc<RenderImage>)>>,
+    /// Icons that tray apps and windows sent as pixels, and the sizes of those
+    /// fitted to the grid.
+    pictures: RefCell<Vec<(RgbaImage, Option<(u32, u32)>, Arc<RenderImage>)>>,
 }
 
 fn icon_roots() -> Vec<PathBuf> {
@@ -124,7 +127,7 @@ impl Icons {
     }
 
     pub fn load(settings: &Settings) -> Self {
-        const KINDS: [&str; 6] = ["icns", "png", "svg", "svgz", "webp", "jpg"];
+        const KINDS: [&str; 8] = ["icns", "png", "svg", "svgz", "webp", "ico", "jpg", "jpeg"];
         let mut custom: HashMap<String, PathBuf> = HashMap::new();
         if settings.custom_icons {
             let files = std::fs::read_dir(Self::custom_folder()).into_iter().flatten().flatten();
@@ -159,7 +162,7 @@ impl Icons {
         load_theme(&system_theme(), &roots, &mut seen, &mut themes);
         load_theme("hicolor", &roots, &mut seen, &mut themes);
         load_theme("breeze", &roots, &mut seen, &mut themes);
-        Self { custom, themes, images: RefCell::default(), pictures: RefCell::default() }
+        Self { custom, themes, tiles: settings.mac_icons, images: RefCell::default(), pictures: RefCell::default() }
     }
 
     fn themed(&self, name: &str) -> Option<PathBuf> {
@@ -184,16 +187,45 @@ impl Icons {
     /// The file for an icon. The user's own icons are matched by app key, the
     /// last part of it, the icon's name and the app's name.
     pub fn path(&self, icon: &str, app_key: &str, app_name: &str) -> Option<PathBuf> {
-        let tail = app_key.rsplit('.').next().unwrap_or("");
+        // org.kde.konsole is konsole, but BeamNG.drive is not a drive.
+        let tail = match app_key.rsplit_once('.') {
+            Some((start, tail)) if start.contains('.') => tail,
+            _ => "",
+        };
         for name in [app_key, tail, icon, app_name] {
             if let Some(path) = self.custom.get(&name.to_lowercase()).filter(|_| !name.is_empty()) {
                 return Some(path.clone());
             }
         }
-        if icon.starts_with('/') {
-            return Some(PathBuf::from(icon)).filter(|p| p.is_file());
+        let file = if icon.starts_with('/') { Some(icon.into()) } else { crate::apps::path_from_url(icon) };
+        if let Some(file) = file {
+            return Some(file).filter(|p| p.is_file());
         }
-        if icon.is_empty() { None } else { self.themed(icon) }
+        if icon.is_empty() {
+            return None;
+        }
+        // Some apps write their icon's name as a file's.
+        let bare = || [".png", ".svg", ".xpm", ".ico"].iter().find_map(|kind| icon.strip_suffix(kind));
+        self.themed(icon).or_else(|| self.themed(bare()?))
+    }
+
+    /// The icon of an app, or the picture its window brought along.
+    pub fn app(
+        &self,
+        icon: &str,
+        app_key: &str,
+        app_name: &str,
+        picture: Option<&RgbaImage>,
+        size: u32,
+    ) -> Option<Arc<RenderImage>> {
+        match picture {
+            Some(picture) if self.path(icon, app_key, app_name).is_none() => {
+                let margin = if self.tiles { tight_margin(picture) } else { None };
+                let fitted = margin.map(|m| (size, fitted_size(size, picture.width(), m)));
+                Some(self.pixels(picture, fitted))
+            }
+            _ => self.get(icon, app_key, app_name, size),
+        }
     }
 
     pub fn get(&self, icon: &str, app_key: &str, app_name: &str, size: u32) -> Option<Arc<RenderImage>> {
@@ -204,7 +236,11 @@ impl Icons {
             .borrow_mut()
             .entry((path.clone(), size))
             .or_insert_with(|| match rasterize(&path, size) {
-                Ok(picture) => Some(to_image(picture)),
+                Ok(picture) => {
+                    let margin = if self.tiles { tight_margin(&picture) } else { None };
+                    let fitted = margin.and_then(|m| rasterize(&path, fitted_size(size, size, m)).ok());
+                    Some(to_image(fitted.map_or(picture, |p| tile(&p, size))))
+                }
                 Err(error) => {
                     log::warn!("could not read the icon {}: {error}", path.display());
                     None
@@ -215,7 +251,19 @@ impl Icons {
 
     pub fn tray(&self, picture: &crate::tray::Picture, size: u32) -> Option<Arc<RenderImage>> {
         let named = || (!picture.name.is_empty()).then(|| self.themed(&picture.name)).flatten();
-        if let Some(path) = picture.file.clone().or_else(named) {
+        // As the icon theme standard has it, a-b-c may be shown as a-b or a.
+        let similar = || {
+            let mut name = picture.name.as_str();
+            while let Some((shorter, _)) = name.rsplit_once('-') {
+                name = shorter;
+                if let Some(path) = self.themed(name) {
+                    return Some(path);
+                }
+            }
+            None
+        };
+        let similar = || if picture.pixels.is_none() { similar() } else { None };
+        if let Some(path) = picture.file.clone().or_else(named).or_else(similar) {
             return self
                 .images
                 .borrow_mut()
@@ -223,18 +271,26 @@ impl Icons {
                 .or_insert_with(|| rasterize(&path, size).ok().map(to_image))
                 .clone();
         }
-        let pixels = picture.pixels.as_ref()?;
+        picture.pixels.as_ref().map(|pixels| self.pixels(pixels, None))
+    }
+
+    fn pixels(&self, pixels: &RgbaImage, fitted: Option<(u32, u32)>) -> Arc<RenderImage> {
         let mut known = self.pictures.borrow_mut();
-        if let Some((_, image)) = known.iter().find(|(p, _)| p == pixels) {
-            return Some(image.clone());
+        if let Some((_, _, image)) = known.iter().find(|(p, f, _)| *f == fitted && p == pixels) {
+            return image.clone();
         }
         // Animated tray icons would pile up.
         if known.len() > 64 {
             known.clear();
         }
-        let image = to_image(pixels.clone());
-        known.push((pixels.clone(), image.clone()));
-        Some(image)
+        let image = to_image(fitted.map_or_else(
+            || pixels.clone(),
+            |(size, drawn)| {
+                tile(&imageops::resize(pixels, drawn, drawn, imageops::FilterType::Lanczos3), size)
+            },
+        ));
+        known.push((pixels.clone(), fitted, image.clone()));
+        image
     }
 }
 
@@ -261,6 +317,75 @@ fn icns(data: &[u8]) -> Option<&[u8]> {
     best
 }
 
+/// How large the rounded tile of a macOS-style icon is within its square.
+fn tile_size(size: u32) -> u32 {
+    let margin = (size as f32 * 0.0625).round() as u32;
+    size.saturating_sub(2 * margin).max(1)
+}
+
+/// How far a square tile is from the sides of its picture, where that is less
+/// than on macOS-style icons. A disc has no straight sides, so it is no tile.
+fn tight_margin(picture: &RgbaImage) -> Option<u32> {
+    let (w, h) = picture.dimensions();
+    if w != h || w < 8 {
+        return None;
+    }
+    let solid = |x: u32, y: u32| picture.get_pixel(x, y).0[3] > 200;
+    let margin = (w - tile_size(w)) / 2;
+    (0..margin).find(|&near| {
+        let far = w - 1 - near;
+        (w * 6 / 25..w * 19 / 25).all(|i| solid(i, near) && solid(i, far) && solid(near, i) && solid(far, i))
+    })
+}
+
+/// How large to draw a picture for its tile to have the size of the others.
+fn fitted_size(size: u32, width: u32, margin: u32) -> u32 {
+    let shown = width.saturating_sub(2 * margin).max(1) as f32 / width as f32;
+    (tile_size(size) as f32 / shown).round() as u32
+}
+
+/// Cuts the tile out of the middle of a picture, rounds its corners and puts
+/// it into the middle of a square.
+fn tile(picture: &RgbaImage, size: u32) -> RgbaImage {
+    let side = tile_size(size).min(picture.width());
+    let cut = (picture.width() - side) / 2;
+    let mut inner = imageops::crop_imm(picture, cut, cut, side, side).to_image();
+    let radius = side as f32 * 0.225;
+    for (x, y, pixel) in inner.enumerate_pixels_mut() {
+        // How far into the corner's square the middle of the pixel is.
+        let into = |v: u32| {
+            let v = v as f32 + 0.5;
+            (radius - v.min(side as f32 - v)).max(0.0)
+        };
+        let outside = into(x).hypot(into(y)) - radius;
+        pixel.0[3] = (pixel.0[3] as f32 * (0.5 - outside).clamp(0.0, 1.0)).round() as u8;
+    }
+    let mut out = RgbaImage::new(size, size);
+    let margin = ((size - side) / 2) as i64;
+    imageops::replace(&mut out, &inner, margin, margin);
+    out
+}
+
+/// The largest picture of an icon the way Qt writes one to a stream: each size
+/// is a PNG among other fields.
+pub fn from_qt(data: &[u8]) -> Option<RgbaImage> {
+    const START: &[u8] = b"\x89PNG\r\n\x1a\n";
+    let mut best: Option<(u32, &[u8])> = None;
+    let mut at = 0;
+    while let Some(found) = data[at..].windows(START.len()).position(|w| w == START) {
+        let png = &data[at + found..];
+        at += found + START.len();
+        // The header comes first: length, "IHDR", width.
+        let Some(width) = png.get(16..20) else { break };
+        let width = u32::from_be_bytes(width.try_into().unwrap());
+        if best.is_none_or(|(w, _)| width > w) {
+            best = Some((width, png));
+        }
+    }
+    let picture = image::load_from_memory_with_format(best?.1, image::ImageFormat::Png);
+    picture.ok().map(|p| p.to_rgba8())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,6 +400,72 @@ mod tests {
         }
         assert_eq!(icns(&data), Some(&b"\x89PNG123"[..]));
         assert_eq!(icns(b"nonsense"), None);
+    }
+
+    #[test]
+    fn finds_the_largest_picture_in_a_qt_icon() {
+        let mut data = b"\0\0\0\x22QPixmapIconEngine".to_vec();
+        for size in [16, 48, 32] {
+            let mut png = std::io::Cursor::new(Vec::new());
+            RgbaImage::new(size, size).write_to(&mut png, image::ImageFormat::Png).unwrap();
+            data.extend(png.into_inner());
+            data.extend(b"\0\0\0\x01");
+        }
+        assert_eq!(from_qt(&data).map(|p| p.width()), Some(48));
+        assert_eq!(from_qt(b"QIconLoaderEngine folder"), None);
+    }
+
+    #[test]
+    fn fits_only_full_squares_to_the_grid() {
+        let full = RgbaImage::from_pixel(64, 64, image::Rgba([9, 9, 9, 255]));
+        assert_eq!(tight_margin(&full), Some(0));
+        let small = imageops::resize(&full, tile_size(64), tile_size(64), imageops::FilterType::Nearest);
+        let fitted = tile(&small, 64);
+        assert_eq!(fitted.dimensions(), (64, 64));
+        assert_eq!(fitted.get_pixel(32, 5).0[3], 255);
+        assert_eq!(fitted.get_pixel(32, 3).0[3], 0);
+        assert_eq!(fitted.get_pixel(5, 5).0[3], 0);
+        assert_eq!(tight_margin(&fitted), None);
+        // A thin margin is made as wide as the others.
+        let mut thin = RgbaImage::new(64, 64);
+        imageops::replace(&mut thin, &imageops::crop_imm(&full, 0, 0, 60, 60).to_image(), 2, 2);
+        assert_eq!(tight_margin(&thin), Some(2));
+        assert_eq!(fitted_size(64, 64, 2), 60);
+        for size in [32, 64, 128, 512] {
+            let middle = size as f32 / 2.0;
+            let disc = RgbaImage::from_fn(size, size, |x, y| {
+                let far = (x as f32 + 0.5 - middle).hypot(y as f32 + 0.5 - middle) > middle;
+                image::Rgba([9, 9, 9, if far { 0 } else { 255 }])
+            });
+            assert_eq!(tight_margin(&disc), None, "{size}");
+        }
+    }
+
+    fn icons(custom: &[&str]) -> Icons {
+        Icons {
+            custom: custom.iter().map(|n| (n.to_string(), PathBuf::from(n))).collect(),
+            themes: Vec::new(),
+            tiles: true,
+            images: RefCell::default(),
+            pictures: RefCell::default(),
+        }
+    }
+
+    #[test]
+    fn matches_own_icons_by_the_end_of_a_reverse_domain_only() {
+        let icons = icons(&["konsole", "drive"]);
+        assert_eq!(icons.path("", "org.kde.konsole", ""), Some("konsole".into()));
+        assert_eq!(icons.path("", "beamng.drive", "BeamNG.drive"), None);
+    }
+
+    #[test]
+    fn a_window_brings_its_picture_only_where_no_file_is_known() {
+        let icons = icons(&["known"]);
+        let picture = RgbaImage::new(7, 7);
+        let shown = icons.app("", "unknown", "", Some(&picture), 64).unwrap();
+        assert_eq!(shown.size(0).width.0, 7);
+        // The file is not really there, which must not matter here.
+        assert!(icons.app("", "known", "", Some(&picture), 64).is_none());
     }
 }
 

@@ -20,6 +20,10 @@ impl Task {
     pub fn active(&self) -> bool {
         self.windows.iter().any(|w| w.active)
     }
+    /// The icon its windows brought along, if any.
+    pub fn picture(&self) -> Option<&image::RgbaImage> {
+        self.windows.iter().find_map(|w| w.picture.as_deref())
+    }
     pub fn attention(&self) -> bool {
         self.windows.iter().any(|w| w.attention)
     }
