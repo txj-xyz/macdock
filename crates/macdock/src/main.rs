@@ -1,6 +1,7 @@
 mod anim;
 mod apps;
 mod desktop;
+mod discord;
 mod dock;
 mod glass;
 mod icons;

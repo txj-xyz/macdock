@@ -250,9 +250,9 @@ impl Dock {
             executor
                 .spawn(async move { log("the desktops", desktop::watch_desktop(b, s).await) })
                 .detach();
-            let (b, s) = (bus.clone(), sender);
+            let (b, e, s) = (bus.clone(), executor.clone(), sender);
             executor
-                .spawn(async move { log("badges", desktop::watch_badges(b, s).await) })
+                .spawn(async move { log("badges", desktop::watch_badges(b, e, s).await) })
                 .detach();
             let (send_tray, mut tray_items) = futures::channel::mpsc::unbounded();
             let (b, e) = (bus.clone(), executor.clone());
