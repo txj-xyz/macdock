@@ -192,6 +192,7 @@ struct Ui<'a> {
     accent: Hsla,
     backdrop: Option<Arc<GlassBackdrop>>,
     sample: Option<Arc<GlassBackdrop>>,
+    kwin_glass: bool,
     motion: &'a RefCell<HashMap<String, Anim>>,
     held: Option<SharedString>,
     now: Instant,
@@ -544,7 +545,6 @@ impl SettingsWindow {
             (wanted == *s, set)
         };
         let mut list = vec![
-            Part::Sample,
             Part::Title("Theme".into()),
             ui.choice(
                 "Style",
@@ -563,6 +563,7 @@ impl SettingsWindow {
             ),
             ui.toggle("Translucent", s.blur_behind, s.glass_material < 2, |s, v| s.blur_behind = v, cx),
             Part::Title("Liquid Glass".into()),
+            Part::Sample,
             ui.choice(
                 "Preset",
                 vec![
@@ -576,7 +577,11 @@ impl SettingsWindow {
             ui.slider("Color fringing", "", s.liquid_fringing, (0, 20), liquid, |s, v| s.liquid_fringing = v, cx),
             ui.slider("Frost", "", s.liquid_blur, (1, 15), liquid, |s, v| s.liquid_blur = v, cx),
             ui.toggle("Edge lighting", s.liquid_edge_lighting, liquid, |s, v| s.liquid_edge_lighting = v, cx),
-            ui.note("The strip above is the Dock’s own glass. The Dock bends your wallpaper, and turns into frosted glass while a window is behind it.").into(),
+            ui.note(if ui.kwin_glass {
+                "KWin draws the Dock’s glass out of whatever is behind it. Changes show on the Dock right away."
+            } else {
+                "The strip above is the Dock’s own glass, which only bends the wallpaper. With KWin’s Glass effect (kwin-effects-glass) it bends windows as well."
+            }).into(),
             Part::Title("Icons".into()),
             ui.toggle(
                 "macOS-style icons",
@@ -791,6 +796,8 @@ impl SettingsWindow {
                         )
                         .into_any_element(),
                 ),
+                // The Dock itself shows the changes, and this could not.
+                Part::Sample if ui.kwin_glass => {}
                 Part::Sample => {
                     let m = Dock::metrics(s);
                     let tile = |c: u32| {
@@ -914,7 +921,7 @@ impl Render for SettingsWindow {
             accent: theme.accent,
             backdrop: self.scene.as_ref().and_then(|s| s.behind.clone()),
             sample: self.scene.as_ref().map(|s| s.sample.clone()),
-
+            kwin_glass: self.dock.read(cx).kwin_draws_glass(),
             motion: &self.motion,
             held: self.held.clone(),
             now: Instant::now(),

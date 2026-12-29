@@ -36,12 +36,15 @@ impl Theme {
             _ => system_dark,
         };
         let frosted = !solid && settings.blur_behind;
+        // rust-glass Clear is barely tinted.
+        let clear = settings.glass_material == 1 && settings.liquid_style == 0;
         let pick = |d: Hsla, l: Hsla| if dark { d } else { l };
         Self {
             dark,
             solid,
             bar: match (solid, frosted) {
                 (true, _) => pick(rgba(0x1e1e21ff).into(), rgba(0xf2f2f4ff).into()),
+                (_, true) if clear => pick(mono(0.11, 0.18), mono(1.0, 0.14)),
                 (_, true) => pick(mono(0.11, 0.38), mono(1.0, 0.30)),
                 _ => pick(mono(0.12, 0.95), mono(0.95, 0.95)),
             },

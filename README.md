@@ -105,10 +105,14 @@ dodge, reorder and pin/unpin. It restores everything it changes and quits. Usefu
 Liquid Glass shaders and materials of [rust-glass](https://github.com/masterkpg/rust-glass). It reads
 and writes the same `~/.config/macdockrc`. The Qt version is still what `install.sh` installs.
 
-- The dock, its menus and its labels are glass that bends the wallpaper, and turn into frosted glass
-  while a window is behind them: a Wayland app cannot see other windows.
-- The settings window is see-through, in the style of rust-glass's demo, with a live sample of the
-  glass and two presets, *rust-glass Clear* and *rust-glass Regular*.
+- With KWin's [Glass effect](https://github.com/4v3ngR/kwin-effects-glass) (AUR: `kwin-effects-glass-git`)
+  the dock, its menus and its settings bend and blur whatever is behind them, windows included. The
+  Liquid Glass settings are passed on to the effect, which also uses them for any other windows it is
+  set up for.
+- Without it, the dock draws rust-glass's own glass out of the wallpaper, and turns into frosted glass
+  while a window is behind it: a Wayland app cannot see other windows.
+- The settings window is see-through, in the style of rust-glass's demo, with two presets,
+  *rust-glass Clear* and *rust-glass Regular*.
 
 It needs Rust 1.98 or newer, and cannot run at the same time as the Qt version:
 

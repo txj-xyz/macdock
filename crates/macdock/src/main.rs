@@ -4,6 +4,7 @@ mod desktop;
 mod dock;
 mod glass;
 mod icons;
+mod kwin_glass;
 mod instance;
 mod layout;
 mod menu;

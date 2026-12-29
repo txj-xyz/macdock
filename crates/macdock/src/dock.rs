@@ -6,6 +6,7 @@ use crate::apps::{self, Apps};
 use crate::desktop::{self, Badge, Event};
 use crate::glass::{Glass, Material};
 use crate::icons::Icons;
+use crate::kwin_glass;
 use crate::layout::{Input, Kind, Layout, Metrics, Slot, TRAY_RATIO};
 use crate::menu::{self, Entry};
 use crate::screen::Output;
@@ -111,6 +112,9 @@ pub struct Dock {
     key_timer: Option<gpui::Task<()>>,
     show_timer: Option<gpui::Task<()>>,
     hide_timer: Option<gpui::Task<()>>,
+    /// KWin's Glass effect is there to draw the dock's glass.
+    kwin_glass: bool,
+    glass_timer: Option<gpui::Task<()>>,
     scroll: f32,
 
     sent_input: Vec<Bounds<Pixels>>,
@@ -182,6 +186,8 @@ impl Dock {
             key_timer: None,
             show_timer: None,
             hide_timer: None,
+            kwin_glass: false,
+            glass_timer: None,
             scroll: 0.0,
             sent_input: Vec::new(),
             sent_zone: None,
@@ -283,6 +289,7 @@ impl Dock {
             }
             let ready = this.update(cx, |dock, cx| {
                 dock.bus = Some(bus);
+                dock.watch_kwin_glass(cx);
                 if !dock.settings.meta_launcher_command.trim().is_empty() {
                     dock.update_meta(cx);
                 }
@@ -437,7 +444,7 @@ impl Dock {
     pub fn preview(&mut self, f: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
         let old = self.settings.clone();
         f(&mut self.settings);
-        let new = &self.settings;
+        let new = &self.settings.clone();
         if new.screen_name != old.screen_name {
             self.save();
             return crate::restart(true);
@@ -448,12 +455,66 @@ impl Dock {
             self.icons = Icons::load(new);
         }
         self.theme = Theme::new(new, self.system_dark);
+        if kwin_glass::values(new) != kwin_glass::values(&old) {
+            self.update_kwin_glass(cx);
+        }
         if new.meta_launcher_command != old.meta_launcher_command {
             self.update_meta(cx);
         }
         self.revealed &= self.visibility() != Visibility::Always;
         self.rebuild();
         cx.notify();
+    }
+
+    fn update_kwin_glass(&mut self, cx: &mut Context<Self>) {
+        let Some(values) = kwin_glass::values(&self.settings) else { return };
+        let Some(bus) = self.bus.clone().filter(|_| self.kwin_glass && !crate::aside()) else { return };
+        // A slider on the move changes it many times a second.
+        let wait = cx.background_executor().timer(Duration::from_millis(120));
+        self.glass_timer = Some(cx.background_spawn(async move {
+            wait.await;
+            if let Err(error) = kwin_glass::apply(bus, values).await {
+                log::warn!("could not reach KWin's glass: {error}");
+            }
+        }));
+    }
+
+    /// Finds out now, and whenever KWin's settings change, who draws the glass.
+    fn watch_kwin_glass(&self, cx: &mut Context<Self>) {
+        let Some(bus) = self.bus.clone() else { return };
+        cx.spawn(async move |this, cx| {
+            let file = crate::settings::config_dir().join("kwinrc");
+            let mut seen = None;
+            loop {
+                let now = std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+                if seen != Some(now) {
+                    seen = Some(now);
+                    // KWin takes a moment to load an effect it was told to.
+                    cx.background_executor().timer(Duration::from_millis(300)).await;
+                    let running = kwin_glass::running(&bus).await;
+                    let updated = this.update(cx, |dock, cx| {
+                        if std::mem::replace(&mut dock.kwin_glass, running) != running {
+                            dock.update_kwin_glass(cx);
+                            cx.notify();
+                        }
+                    });
+                    if updated.is_err() {
+                        break;
+                    }
+                }
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+            }
+        })
+        .detach();
+    }
+
+    pub fn kwin_draws_glass(&self) -> bool {
+        self.liquid() && self.kwin_glass
+    }
+
+    /// Whether the dock has to make its own glass, out of the wallpaper.
+    fn own_glass(&self) -> bool {
+        self.liquid() && !self.kwin_glass
     }
 
     fn update_meta(&self, cx: &mut Context<Self>) {
@@ -1177,7 +1238,7 @@ impl Dock {
     }
 
     fn refresh_backdrop(&mut self, scale: f32, height: f32) {
-        let wanted = self.desk.as_ref().filter(|_| self.liquid()).map(|desk| {
+        let wanted = self.desk.as_ref().filter(|_| self.own_glass()).map(|desk| {
             ((height * scale).round() as u32).min(desk.height())
         });
         if wanted == self.backdrop_for {
@@ -1207,8 +1268,12 @@ impl Dock {
     }
 
     /// Where one of this app's windows is on the wallpaper, in device pixels.
-    /// None while something else is behind it, or it is on another screen.
+    /// None while something else is behind it, or it is on another screen, or
+    /// KWin draws what is behind.
     pub fn on_wallpaper(&self, title: &str) -> Option<(i32, i32)> {
+        if self.kwin_draws_glass() {
+            return None;
+        }
         let own = self.windows.iter().find(|w| w.pid == std::process::id() && w.title == title)?;
         let (x, y, w, h) = own.geometry;
         let o = &self.output;
@@ -1228,7 +1293,7 @@ impl Dock {
     /// Finds the wallpaper behind a popup, unless a window is in between. Works
     /// on the windows of this moment, so it can be asked while the dock is busy.
     fn behind(&self) -> menu::Behind {
-        let desk = self.desk.clone().filter(|_| self.liquid());
+        let desk = self.desk.clone().filter(|_| self.own_glass());
         let windows = self.window_places();
         let width = self.output.width.max(1) as f32;
         std::rc::Rc::new(move |area| {
@@ -1590,6 +1655,9 @@ impl Render for Dock {
                     .bg(theme.bar)
                     .border_1()
                     .border_color(theme.bar_border)
+                    .when(self.liquid() && !self.settings.liquid_edge_lighting, |d| {
+                        d.border_color(gpui::transparent_black())
+                    })
                     .opacity(1.0 - lens)
                     .into_any_element(),
             );
