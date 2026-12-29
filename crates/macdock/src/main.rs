@@ -1,9 +1,11 @@
 mod anim;
 mod apps;
 mod desktop;
+mod discord;
 mod dock;
 mod glass;
 mod icons;
+mod kwin_glass;
 mod instance;
 mod layout;
 mod menu;
