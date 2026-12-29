@@ -30,6 +30,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+const HOP_EVERY_MS: f32 = 6000.0;
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(12);
 /// What is left of a hidden dock to touch.
 const EDGE: f32 = 2.0;
@@ -112,6 +113,8 @@ pub struct Dock {
     key_timer: Option<gpui::Task<()>>,
     show_timer: Option<gpui::Task<()>>,
     hide_timer: Option<gpui::Task<()>>,
+    /// Wakes the dock for the next hop of an app that wants attention.
+    hop_timer: Option<gpui::Task<()>>,
     /// KWin's Glass effect is there to draw the dock's glass.
     kwin_glass: bool,
     glass_timer: Option<gpui::Task<()>>,
@@ -186,6 +189,7 @@ impl Dock {
             key_timer: None,
             show_timer: None,
             hide_timer: None,
+            hop_timer: None,
             kwin_glass: false,
             glass_timer: None,
             scroll: 0.0,
@@ -1332,9 +1336,17 @@ impl Dock {
         // Three hops, then one every six seconds.
         match self.attention.get(key).map(|start| since(*start)) {
             Some(ms) if ms < BOUNCE_MS * 3.0 => hop(ms),
-            Some(ms) => hop((ms % 6000.0).min(BOUNCE_MS - 1.0)),
+            Some(ms) => hop((ms % HOP_EVERY_MS).min(BOUNCE_MS - 1.0)),
             None => 0.0,
         }
+    }
+
+    /// Milliseconds until an app that wants attention moves: 0 while one does.
+    fn next_hop(&self, now: Instant) -> Option<f32> {
+        let wait = |start: &Instant| {
+            hop_wait(now.saturating_duration_since(*start).as_secs_f32() * 1000.0)
+        };
+        self.attention.values().map(wait).min_by(f32::total_cmp)
     }
 
     pub fn stack_icon(&self, path: &str, size: u32) -> Option<Arc<RenderImage>> {
@@ -1540,6 +1552,12 @@ fn watched_files() -> [Option<std::time::SystemTime>; 6] {
         PathBuf::from("/usr/share/applications"),
     ]
     .map(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok())
+}
+
+/// How long an app that has wanted attention for `ms` rests before its next hop.
+fn hop_wait(ms: f32) -> f32 {
+    let into = ms % HOP_EVERY_MS;
+    if ms < BOUNCE_MS * 3.0 || into < BOUNCE_MS { 0.0 } else { HOP_EVERY_MS - into }
 }
 
 fn landing(start: Instant, now: Instant) -> Instant {
@@ -1801,14 +1819,21 @@ impl Render for Dock {
             }
         }
 
-        let nagging = self.settings.bounce_on_attention && !self.attention.is_empty();
+        let hop = self
+            .next_hop(now)
+            .filter(|_| self.settings.bounce_on_attention && hidden < 0.99);
+        // Still between hops: no need to draw the same picture over and over.
+        self.hop_timer = match hop {
+            Some(ms) if ms > 0.0 => self.after(ms.ceil() as i32, cx, |_| {}),
+            _ => None,
+        };
         if self.hide.running(now)
             || self.magnify.running(now)
             || self.lens.running(now)
             || self.slides.values().any(|a| a.running(now))
-            || !self.launching.is_empty()
+            || (self.settings.bounce_on_launch && !self.launching.is_empty())
             || !self.poofs.is_empty()
-            || (nagging && hidden < 0.99)
+            || hop == Some(0.0)
             || (!settled && width > 1.0)
         {
             window.request_animation_frame();
@@ -1855,5 +1880,19 @@ impl Render for Dock {
                     .opacity(1.0 - ((hidden - 0.85).max(0.0) / 0.15))
                     .children(layer),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rests_between_hops_until_the_next_one() {
+        assert_eq!(hop_wait(0.0), 0.0);
+        assert_eq!(hop_wait(BOUNCE_MS * 3.0 - 1.0), 0.0);
+        assert_eq!(hop_wait(5000.0), 1000.0);
+        assert_eq!(hop_wait(6100.0), 0.0);
+        assert_eq!(hop_wait(7000.0), 5000.0);
     }
 }

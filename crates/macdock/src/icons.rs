@@ -8,6 +8,11 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// How long an icon that no theme has stays missing. An app being installed
+/// may bring its icon a moment after its desktop file.
+const MISSING_FOR: Duration = Duration::from_secs(5);
 
 struct Theme {
     /// Folders that hold icons, with the size drawn for and whether they scale.
@@ -19,6 +24,9 @@ pub struct Icons {
     themes: Vec<Theme>,
     /// Whether icons that fill their whole square are fitted to macOS's grid.
     tiles: bool,
+    /// Where the themes have an icon, and when that was looked up. Themes have
+    /// hundreds of folders, far too many to go through for every frame.
+    found: RefCell<HashMap<String, (Option<PathBuf>, Instant)>>,
     images: RefCell<HashMap<(PathBuf, u32), Option<Arc<RenderImage>>>>,
     /// Icons that tray apps and windows sent as pixels, and the sizes of those
     /// fitted to the grid.
@@ -162,10 +170,28 @@ impl Icons {
         load_theme(&system_theme(), &roots, &mut seen, &mut themes);
         load_theme("hicolor", &roots, &mut seen, &mut themes);
         load_theme("breeze", &roots, &mut seen, &mut themes);
-        Self { custom, themes, tiles: settings.mac_icons, images: RefCell::default(), pictures: RefCell::default() }
+        Self {
+            custom,
+            themes,
+            tiles: settings.mac_icons,
+            found: RefCell::default(),
+            images: RefCell::default(),
+            pictures: RefCell::default(),
+        }
     }
 
     fn themed(&self, name: &str) -> Option<PathBuf> {
+        if let Some((path, at)) = self.found.borrow().get(name)
+            && (path.is_some() || at.elapsed() < MISSING_FOR)
+        {
+            return path.clone();
+        }
+        let path = self.look_up(name);
+        self.found.borrow_mut().insert(name.to_string(), (path.clone(), Instant::now()));
+        path
+    }
+
+    fn look_up(&self, name: &str) -> Option<PathBuf> {
         for theme in &self.themes {
             for (folder, _, _) in &theme.folders {
                 for kind in ["svg", "png", "svgz"] {
@@ -391,6 +417,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn looks_through_the_themes_once_for_an_icon() {
+        let icons = icons(&[]);
+        let path = PathBuf::from("/themes/a.svg");
+        icons.found.borrow_mut().insert("a".into(), (Some(path.clone()), Instant::now()));
+        assert_eq!(icons.path("a", "", ""), Some(path));
+        // A missing one is looked for again after a while.
+        assert_eq!(icons.path("no-such-icon", "", ""), None);
+        let first = icons.found.borrow()["no-such-icon"].1;
+        icons.path("no-such-icon", "", "");
+        assert_eq!(icons.found.borrow()["no-such-icon"].1, first);
+        let old = first.checked_sub(MISSING_FOR).unwrap();
+        icons.found.borrow_mut().insert("no-such-icon".into(), (None, old));
+        icons.path("no-such-icon", "", "");
+        assert!(icons.found.borrow()["no-such-icon"].1 >= first);
+    }
+
+    #[test]
     fn finds_the_largest_picture_in_an_icns() {
         let mut data = b"icns\0\0\0\0".to_vec();
         for (kind, body) in [(b"ic07", &b"\x89PNG1"[..]), (b"ic09", b"\x89PNG123"), (b"info", b"longer than both")] {
@@ -446,6 +489,7 @@ mod tests {
             custom: custom.iter().map(|n| (n.to_string(), PathBuf::from(n))).collect(),
             themes: Vec::new(),
             tiles: true,
+            found: RefCell::default(),
             images: RefCell::default(),
             pictures: RefCell::default(),
         }
