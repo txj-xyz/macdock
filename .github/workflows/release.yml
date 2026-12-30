@@ -1,0 +1,95 @@
+name: Release build
+
+on:
+  release:
+    types: [published]
+  # For a release that is already out.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of the release to build and attach to
+        required: true
+  # Builds only, to try changes to this file.
+  pull_request:
+    paths: [.github/workflows/release.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # The oldest Rust the README promises.
+  RUST: "1.98"
+  # Empty on pull requests.
+  TAG: ${{ inputs.tag || github.event.release.tag_name }}
+
+jobs:
+  build:
+    name: Build
+    # Its glibc (2.39) is the oldest one the program will run with.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TAG && format('refs/tags/{0}', env.TAG) || '' }}
+          persist-credentials: false
+      - name: Find the version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ -z "$version" ] || { [ -n "$TAG" ] && [ "$TAG" != "v$version" ]; }; then
+            echo "::error::Cargo.toml says version '$version', the tag is '$TAG'"
+            exit 1
+          fi
+          echo "NAME=macdock-$version-linux-x86_64" >> "$GITHUB_ENV"
+      - name: Install libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libwayland-dev libfontconfig-dev
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal
+          rustup default "$RUST"
+      - name: Build
+        run: cargo build --release --locked -p macdock
+      - name: Pack
+        run: |
+          mkdir -p "dist/$NAME/licenses"
+          install -m755 target/release/macdock "dist/$NAME/macdock"
+          install -m644 README.md data/macdock.svg "dist/$NAME/"
+          install -m644 vendor/gpui/LICENSE-APACHE "dist/$NAME/licenses/gpui-APACHE"
+          for kind in APACHE MIT; do
+            install -m644 "vendor/gpui_renderer_wgpu/src/glass/LICENSE-$kind" \
+              "dist/$NAME/licenses/rust-glass-$kind"
+          done
+          cd dist
+          tar --owner=0 --group=0 -czf "$NAME.tar.gz" "$NAME"
+          sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: dist/*.tar.gz*
+          if-no-files-found: error
+
+  attach:
+    name: Attach to the release
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "$TAG" macdock-*.tar.gz macdock-*.tar.gz.sha256 --clobber
