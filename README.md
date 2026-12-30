@@ -114,13 +114,27 @@ and writes the same `~/.config/macdockrc`. The Qt version is still what `install
 - The settings window is see-through, in the style of rust-glass's demo, with two presets,
   *rust-glass Clear* and *rust-glass Regular*.
 
-It needs Rust 1.98 or newer, and cannot run at the same time as the Qt version:
+It cannot run at the same time as the Qt version. Either download the `linux-x86_64.tar.gz` of a
+[release](https://github.com/txj-xyz/macdock/releases) (for glibc 2.39 or newer), unpack it and run
+this in its folder:
+
+```sh
+# keep the file name: KWin's glass effect knows the dock by it
+install -Dm755 macdock ~/.local/lib/macdock/macdock
+install -Dm644 macdock.svg ~/.local/share/icons/hicolor/scalable/apps/macdock.svg
+```
+
+or build it, with Rust 1.98 or newer:
 
 ```sh
 cargo build --release
-# keep the file name: KWin's glass effect knows the dock by it
 install -Dm755 target/release/macdock ~/.local/lib/macdock/macdock
+install -Dm644 data/macdock.svg ~/.local/share/icons/hicolor/scalable/apps/macdock.svg
+```
 
+Then, both ways:
+
+```sh
 # KWin only lets apps with such an entry see and control windows
 cat > ~/.local/share/applications/macdock-rust.desktop <<EOF
 [Desktop Entry]
